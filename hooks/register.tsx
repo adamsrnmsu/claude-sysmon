@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentInfo, EngineInterface, Register } from 'claude-code'
+import type { AgentInfo, EngineInterface, Register, TurnUsage } from 'claude-code'
 
-import type { Beat, Power, Samples } from '../types'
+import type { Beat, Cache, Loop, Power, Samples } from '../types'
 
 const PANE = 'sysmon'
 const KEEP = 240
@@ -13,10 +13,20 @@ const BLUE = '#4da6ff'
 const CLAY = '#d97757'
 const PINK = '#ff79c6'
 const HAT = '#b0b0ff'
+const CYAN = '#00ffff'
+const MAGENTA = '#ff00ff'
+const AMBER = '#ffd000'
+const DIM = '#8a8a8a'
+const MAIN = 'main'
+const FIVE = 5 * 60_000
+const HOUR = 60 * 60_000
+const STALE = 30 * 60_000 // an agent not heard from this long leaves the record
+const GONE = 10 * 60_000 // a finished agent's tile stays this long after its cache went cold
+const EMPTY_CACHE: Cache = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
 const EMPTY: Samples = {
   mem: [], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0,
   tps: [], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '',
-  sessions: 0, busy: 0, peerRunning: 0,
+  sessions: 0, busy: 0, peerRunning: 0, cache: EMPTY_CACHE,
 }
 const samples = atom({ plugin: 'sysmon', key: 'samples' } as const, EMPTY)
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5H ', seven_day: '7D ', spend_limit: '$$ ' }
@@ -113,6 +123,94 @@ export const rate = (bps: number) =>
   : `${Math.round(bps)} B/s`
 
 const last = (xs: number[]) => xs[xs.length - 1] ?? 0
+
+// m:ss, or h:mm:ss from an hour, of a duration that is not negative
+export const clock = (ms: number) => {
+  const t = Math.floor(ms / 1000)
+  const h = Math.floor(t / 3600)
+  const m = Math.floor((t % 3600) / 60)
+  const ss = String(t % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+// A request's cache lifetime, from how its writes were split; a request that wrote nothing keeps the last one seen
+export const ttlOf = (u: TurnUsage, prev = 0) =>
+  Number(u.ephemeral_1h_input_tokens) > 0 ? HOUR : Number(u.ephemeral_5m_input_tokens) > 0 ? FIVE : prev
+
+// A request going out: its loop's clock restarts now, while the response streams (the request already
+// refreshed the cache at its start). Answers when the request before it started, for cacheStep's gap test.
+export const cacheSend = (s: Samples, agentId: string | undefined, at: number) => {
+  const key = agentId || MAIN
+  const prev = s.cache.loops[key]
+  const loop: Loop = { ttl: 0, ctx: 0, read: 0, write: 0, ...prev, at, done: false }
+  return { since: prev?.at, next: { ...s, cache: { ...s.cache, loops: { ...s.cache.loops, [key]: loop } } } }
+}
+
+// One model request's usage into the cache record. The lifetime runs from the request's start, and only a
+// request that reads the cache restarts it; one more than 5 minutes after the last (started at `since`) that
+// reads under half of the last prompt found the entry gone and wrote it again: a rebuild on the pause bill.
+export const cacheStep = (s: Samples, agentId: string | undefined, at: number, u: TurnUsage, since?: number): Samples => {
+  const key = agentId || MAIN
+  const c = s.cache
+  const prev = c.loops[key]
+  const ctx = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+  const rebuilt = prev !== undefined && since !== undefined && at - since > FIVE && u.cache_read_input_tokens < prev.ctx / 2
+  const loop: Loop = { at, ttl: ttlOf(u, prev?.ttl), ctx, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens, done: false }
+  // Agents last heard from more than half an hour ago drop out; main stays
+  const loops = Object.fromEntries(Object.entries({ ...c.loops, [key]: loop }).filter(([k, l]) => k === MAIN || at - l.at < STALE))
+  return {
+    ...s,
+    cache: key === MAIN
+      ? { ...c, loops, hits: [...c.hits, (u.cache_read_input_tokens / Math.max(ctx, 1)) * 100].slice(-KEEP),
+        misses: c.misses + Number(rebuilt), rewritten: c.rewritten + Number(rebuilt) * u.cache_creation_input_tokens }
+      : { ...c, loops, agentMisses: c.agentMisses + Number(rebuilt), agentRewritten: c.agentRewritten + Number(rebuilt) * u.cache_creation_input_tokens },
+  }
+}
+
+export type Fuse = { state: string; glyph: string; color: string; left: number; ttl: number }
+
+// Where a loop's cache stands now. A running agent's clock runs while it waits on a tool: under a minute
+// left is LOW, run out is BURN (its next request rebuilds). A finished agent going cold costs nothing.
+// Main with no lifetime seen yet (no request has named one) has no countdown.
+export const fuse = (l: Loop, now: number, isMain = false): Fuse => {
+  const ttl = l.ttl || (isMain ? 0 : FIVE)
+  const left = ttl - (now - l.at)
+  if (!ttl) return { state: 'SEEN', glyph: '·', color: DIM, left, ttl }
+  if (!isMain && !l.done) {
+    return left > 60_000 ? { state: 'RUN', glyph: '▸', color: CYAN, left, ttl }
+      : left > 0 ? { state: 'LOW', glyph: '◐', color: AMBER, left, ttl }
+      : { state: 'BURN', glyph: '✗', color: MAGENTA, left, ttl }
+  }
+  return left > ttl / 5 ? { state: 'WARM', glyph: '●', color: GREEN, left, ttl }
+    : left > 0 ? { state: 'COOL', glyph: '◐', color: AMBER, left, ttl }
+    : { state: 'COLD', glyph: '○', color: isMain ? RED : DIM, left, ttl }
+}
+
+// Time left on a fuse, or how long past it, signed
+export const signed = (left: number) => (left < 0 ? `-${clock(-left)}` : clock(left))
+
+const TILE = 20
+// Subagent fuses as tiles, most urgent first and the cold ones last; 2 text rows each. A finished agent
+// leaves 10 minutes after its cache went cold.
+export const tiles = (c: Cache, now: number, cols: number, maxRows = 3) => {
+  const shown = Object.entries(c.loops)
+    .filter(([k]) => k !== MAIN)
+    .map(([k, l]) => ({ label: c.labels[k] || k.slice(0, 8), f: fuse(l, now) }))
+    .filter(t => t.f.state !== 'COLD' || t.f.left > -GONE)
+    .sort((a, b) => Number(a.f.state === 'COLD') - Number(b.f.state === 'COLD') || a.f.left - b.f.left)
+  const per = Math.max(1, Math.floor((cols + 1) / (TILE + 1)))
+  const fit = shown.slice(0, per * maxRows)
+  const lines: { text: string; color: string }[][] = []
+  for (let i = 0; i < fit.length; i += per) {
+    const row = fit.slice(i, i + per)
+    lines.push(row.map(t => ({ text: `${t.label.slice(0, 13).padEnd(13)} ${t.f.glyph} ${t.f.state.padEnd(5)}`, color: t.f.color })))
+    lines.push(row.map(t => ({ text: `${bar((t.f.left / t.f.ttl) * 100, 12)} ${signed(t.f.left)}`.padEnd(TILE + 1), color: t.f.color })))
+  }
+  return {
+    lines, total: shown.length, hidden: shown.length - fit.length,
+    count: (...states: string[]) => shown.filter(t => states.includes(t.f.state)).length,
+  }
+}
 
 // Every reading past its red line, by key: the pane draws these red and the tick notifies on new ones
 export const alarms = (s: Samples) => [
@@ -327,15 +425,35 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // Count what the model streams (every loop's) for the tok/s graph; the chunks pass through untouched
+  // Count what the model streams (every loop's) for the tok/s graph; the chunks pass through untouched.
+  // Each response's usage feeds the cache record of its loop, timed from the request's start.
   on('turn.step', async function* ($, e, next) {
+    const at = await $.clock.now()
+    let since: number | undefined
+    await put($, s => {
+      const sent = cacheSend(s, e.agentId, at)
+      since = sent.since
+      return sent.next
+    }).catch(() => undefined)
     const stream = next(e)
     for await (const c of stream) {
       if (c.kind === 'text' || c.kind === 'thinking') chars += c.text.length
       yield c
     }
-    return await stream.result
+    const result = await stream.result
+    const usage = result.usage
+    if (usage) await put($, s => cacheStep(s, e.agentId, at, usage, since)).catch(() => undefined)
+    return result
   })
+
+  // A subagent's name for its fuse tile: the spawn's short description (a workflow agent's too)
+  on('agent.spawn', async ($, e, next) => {
+    const r = await next(e)
+    const id = r.deny === undefined ? r.agentId : undefined
+    // ponytail: the last 200 names kept; enough for any run on screen
+    if (id) await put($, s => ({ ...s, cache: { ...s.cache, labels: Object.fromEntries(Object.entries({ ...s.cache.labels, [id]: e.description }).slice(-200)) } }))
+    return r
+  }).catch(($, e, next) => next(e))
 
   // This session waiting on the person: a permission prompt, or idle at the prompt
   on('classic.Notification', async ($, e, next) => {
@@ -359,6 +477,9 @@ export const register: Register = on => {
         window: context.window,
         prompt: '', // a turn that finished is no longer held on a permission prompt
       }))
+    } else {
+      const id = e.agentId
+      await put($, s => (s.cache.loops[id] ? { ...s, cache: { ...s.cache, loops: { ...s.cache.loops, [id]: { ...s.cache.loops[id]!, done: true } } } } : s))
     }
     return done
   }).catch(($, e, next) => next(e))
@@ -393,8 +514,30 @@ export const register: Register = on => {
     const marks = drops(s.tokens, cols)
     const showMarks = s.tokens.length > 0 && marks.includes('▼')
     const room = e.props.scroll?.bodyRows ?? 0
-    const graphs = s.tokens.length > 0 ? 5 : 4
-    const head = 2 + s.limits.length + (s.power ? 1 : 0) + (showMarks ? 1 : 0)
+    // The cache section: main's countdown, a row of counts and the subagents' fuse tiles, the pause bill
+    const c = s.cache
+    const mainLoop = c.loops[MAIN]
+    const mf = mainLoop && fuse(mainLoop, s.now, true)
+    const tl = tiles(c, s.now, cols)
+    const billed = c.misses + c.agentMisses > 0
+    const ttlTag = mf?.ttl === HOUR ? '1h' : mf?.ttl === FIVE ? '5m' : '?'
+    const cacheRows = [
+      ...(mf ? [
+        row('CACHE', `${mf.glyph} ${mf.state} :: ${!mf.ttl ? `last ${clock(s.now - mainLoop.at)} ago` : mf.state === 'COLD' ? `cold ${clock(-mf.left)}` : `${clock(mf.left)} left`} :: ttl ${ttlTag} :: ${kTok(mainLoop.ctx)}`,
+          mf.state === 'WARM' ? CYAN : mf.color),
+        <Text color={mf.color}>{bar(mf.ttl && (mf.left / mf.ttl) * 100, cols)}</Text>,
+        ...(mf.state === 'COLD' ? [<Text color={RED} wrap="truncate">{`!! next turn rewrites ${kTok(mainLoop.ctx)} tok`}</Text>] : []),
+      ] : []),
+      ...(tl.total ? [
+        row('SUB', `${tl.total} :: ${tl.count('RUN')} run · ${tl.count('LOW')} low · ${tl.count('BURN')} burn · ${tl.count('WARM', 'COOL')} warm${tl.hidden ? ` :: +${tl.hidden} more` : ''}`, MAGENTA),
+        ...tl.lines.map(runs => <Text wrap="truncate">{runs.map(r => <Text color={r.color}>{r.text}</Text>)}</Text>),
+      ] : []),
+    ]
+    const billRows = mf || billed ? [row('BILL', billed
+      ? `rebuilt after a pause :: main ${c.misses} (${kTok(c.rewritten)}) :: agents ${c.agentMisses} (${kTok(c.agentRewritten)})`
+      : 'no rebuilds after a pause', billed ? RED : GREEN)] : []
+    const graphs = 4 + Number(s.tokens.length > 0) + Number(!!mainLoop)
+    const head = 2 + s.limits.length + Number(!!s.power) + Number(showMarks) + cacheRows.length + billRows.length
     // Clawd's 4 rows at the bottom, only where every graph's label still fits; it says the
     // attention lines, which otherwise head the pane
     const pet = cols >= 24 && (room === 0 || room - head - 4 >= graphs)
@@ -424,6 +567,9 @@ export const register: Register = on => {
         {s.tokens.length > 0 &&
           graph('TOK', `${kTok(last(s.tokens))}/${kTok(s.window)} :: ${s.tokens.length} turns`, s.tokens, s.window, ctxColor,
             showMarks ? marks : undefined)}
+        {cacheRows}
+        {mainLoop && graph('HIT', `${last(c.hits).toFixed(1)}% :: read ${kTok(mainLoop.read)} · write ${kTok(mainLoop.write)}`, c.hits, 100, MAGENTA)}
+        {billRows}
         {pet && clawdRows(s, shown).map(runs => (
           <Text wrap="truncate">{runs.map(r => <Text color={r.color}>{r.text}</Text>)}</Text>
         ))}

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { alarms, bar, braille, clawd, clawdRows, drops, dur, graphRows, parseNetstat, parsePmset, parseVmStat, peers, rate } from '../hooks/register'
+import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fuse, graphRows, parseNetstat, parsePmset, parseVmStat, peers, rate, signed, tiles, ttlOf } from '../hooks/register'
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
 Pages free:                                     4797.
@@ -106,7 +106,7 @@ test('formats bars, durations, compaction marks and red lines', async () => {
   expect(graphRows(25, 5, 5)).toBe(3) // 5 text + 5 graphs of (label + 3) = 25
   expect(graphRows(12, 5, 5)).toBe(0) // too short: label readouts only
   expect(braille([1, 2], 2, 0, 3)).toEqual([])
-  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [100], window: 1000, tps: [], limits: [{ kind: 'five_hour', percentUsed: 40 }], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0 }
+  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [100], window: 1000, tps: [], limits: [{ kind: 'five_hour', percentUsed: 40 }], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
   expect(alarms(calm)).toEqual([])
   expect(alarms({ ...calm, power: { percent: 100, state: 'charged', throttled: true } })).toEqual([]) // drawn blue
   expect(alarms({ ...calm, mem: [95], tokens: [900], limits: [{ kind: 'five_hour', percentUsed: 92 }], power: { percent: 10, state: 'discharging', throttled: false } }))
@@ -201,7 +201,7 @@ test('sums agents and attention across live sessions from registry and heartbeat
 })
 
 test('Clawd stands still, says what waits on the person and does a trick now and then', async () => {
-  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0 }
+  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
   expect(clawd({ ...calm, mem: [95], now: 11_000 }).say).toBe('') // no alarm reaction
   expect(clawd({ ...calm, now: 41_000 }, true)).toEqual({ pose: 'idle', say: '' }) // no trick while relaying
   expect(clawdRows(calm, ['session x :: needs you'])[1]!.map(r => r.text).join('')).toMatch(/< session x :: needs you/)
@@ -217,4 +217,241 @@ test('Clawd stands still, says what waits on the person and does a trick now and
   const rows = Array.from({ length: 120 }, (_, t) => clawdRows({ ...calm, now: t * 1000 }))
   expect(new Set(rows.flat().map(r => r.map(x => x.text).join('').length)).size).toBe(1)
   expect(new Set(rows.map(r => r[3]!.map(x => x.text).join(''))).size).toBe(1)
+})
+
+const NOCACHE = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
+const BASE = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: NOCACHE }
+const use = (read: number, write: number, ttl?: '5m' | '1h') => ({
+  input_tokens: 10, output_tokens: 50, cache_read_input_tokens: read, cache_creation_input_tokens: write, model: 'claude-opus-5-5',
+  ...(ttl ? { ephemeral_5m_input_tokens: ttl === '5m' ? write : 0, ephemeral_1h_input_tokens: ttl === '1h' ? write : 0 } : {}),
+})
+const T0 = 1_000_000_000 // a wall-clock start, so a sum and a difference of times differ
+const prev0 = (s: { cache: { loops: Record<string, { at: number }> } }) => s.cache.loops.main!.at
+
+test('a request going out restarts its clock while the response streams', async () => {
+  const s = cacheStep(BASE, 'a1', T0, use(0, 50_000, '5m'))
+  const sent = cacheSend(s, 'a1', T0 + 250_000) // after a 4m10s wait on a tool
+  expect(sent.since).toBe(T0)
+  expect(sent.next.cache.loops.a1).toMatchObject({ at: T0 + 250_000, ttl: 300_000, ctx: 50_010, done: false })
+  expect(fuse(sent.next.cache.loops.a1!, T0 + 400_000).state).toBe('RUN') // streaming 2:30: not burned
+  const fresh = cacheSend(BASE, undefined, T0)
+  expect(fresh.since).toBeUndefined()
+  expect(fresh.next.cache.loops.main).toEqual({ at: T0, ttl: 0, ctx: 0, read: 0, write: 0, done: false })
+  // the response then lands against the request before it, not against itself
+  expect(cacheStep(sent.next, 'a1', T0 + 400_000, use(0, 51_000, '5m'), sent.since).cache.agentMisses).toBe(1)
+})
+
+test('reads the cache lifetime from the write split and keeps the last one seen', async () => {
+  expect(ttlOf(use(0, 100, '1h'))).toBe(3_600_000)
+  expect(ttlOf(use(0, 100, '5m'))).toBe(300_000)
+  expect(ttlOf({ ...use(0, 100), ephemeral_5m_input_tokens: 1, ephemeral_1h_input_tokens: 0 })).toBe(300_000)
+  expect(ttlOf({ ...use(0, 100), ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1 })).toBe(3_600_000)
+  expect(ttlOf(use(100, 0), 300_000)).toBe(300_000) // a pure read names no lifetime
+  expect(ttlOf(use(100, 0))).toBe(0)
+  expect(ttlOf({ ...use(100, 0), ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }, 3_600_000)).toBe(3_600_000) // a split of nothing
+  expect(clock(61_999)).toBe('1:01')
+  expect(clock(3_725_000)).toBe('1:02:05')
+  expect(signed(-61_000)).toBe('-1:01')
+  expect(signed(0)).toBe('0:00')
+})
+
+test('counts a rebuild only after a pause of more than 5 minutes whose read collapsed', async () => {
+  let s = cacheStep(BASE, undefined, T0, use(0, 100_000, '1h'))
+  s = cacheStep(s, undefined, T0 + 60_000, use(100_000, 2_000), T0) // warm read
+  expect(s.cache.misses).toBe(0)
+  expect(s.cache.hits.map(Math.round)).toEqual([0, 98])
+  expect(s.cache.loops.main!.ttl).toBe(3_600_000) // kept from the first write
+  s = cacheStep(s, undefined, T0 + 60_000 + 6 * 60_000, use(102_000, 1_000), T0 + 60_000) // long gap but read: the 1h entry held
+  expect(s.cache.misses).toBe(0)
+  const before = s
+  s = cacheStep(s, undefined, T0 + 2 * 3_600_000, use(0, 104_000), prev0(s)) // after the hour: rebuilt
+  expect(s.cache).toMatchObject({ misses: 1, rewritten: 104_000 })
+  // exactly 5 minutes, or a read of exactly half the last prompt, is not a rebuild
+  const prev = before.cache.loops.main!
+  expect(cacheStep(before, undefined, prev.at + 300_000, use(0, 104_000), prev.at).cache.misses).toBe(0)
+  expect(cacheStep(before, undefined, prev.at + 300_001, use(prev.ctx / 2, 1), prev.at).cache.misses).toBe(0)
+  expect(cacheStep(before, undefined, prev.at + 300_001, use(prev.ctx / 2 - 1, 1), prev.at).cache.misses).toBe(1)
+  expect(cacheStep(before, undefined, prev.at + 300_001, use(0, 1)).cache.misses).toBe(0) // no earlier request: nothing to rebuild
+  expect(cacheStep(BASE, undefined, T0 + 300_001, use(0, 1), T0).cache.misses).toBe(0) // no record of it either
+  // a subagent waiting 6 minutes on a tool loses its 5m entry
+  s = cacheStep(s, 'a1', T0, use(0, 50_000, '5m'))
+  s = cacheStep(s, 'a1', T0 + 6 * 60_000, use(0, 51_000, '5m'), T0)
+  expect(s.cache).toMatchObject({ agentMisses: 1, agentRewritten: 51_000, misses: 1 })
+  expect(s.cache.hits).toHaveLength(4) // agents stay off main's hit graph
+  expect(cacheStep(BASE, undefined, T0, { ...use(0, 0), input_tokens: 0 }).cache.hits).toEqual([0]) // an empty prompt reads as 0%
+  // an agent not heard from for half an hour leaves; main and recent agents stay
+  s = cacheStep(s, 'a2', T0 + 6 * 60_000 + 30 * 60_000 - 1, use(0, 1, '5m'))
+  expect(Object.keys(s.cache.loops).sort()).toEqual(['a1', 'a2', 'main'])
+  s = cacheStep(s, 'a2', T0 + 6 * 60_000 + 30 * 60_000, use(0, 1, '5m'))
+  expect(Object.keys(s.cache.loops).sort()).toEqual(['a2', 'main'])
+  s = cacheStep(s, 'a2', T0 + 9 * 3_600_000, use(0, 1, '5m'))
+  expect(Object.keys(s.cache.loops).sort()).toEqual(['a2', 'main'])
+})
+
+test('fuses: running agents burn while they wait, finished ones cool, main warns when cold', async () => {
+  const loop = { at: T0, ttl: 300_000, ctx: 64_000, read: 0, write: 0, done: false }
+  const at = (left: number) => T0 + 300_000 - left
+  expect(fuse(loop, at(60_001)).state).toBe('RUN')
+  expect(fuse(loop, at(60_000)).state).toBe('LOW')
+  expect(fuse(loop, at(1)).state).toBe('LOW')
+  expect(fuse(loop, at(0))).toMatchObject({ state: 'BURN', glyph: '✗', left: 0 })
+  const done = { ...loop, done: true }
+  expect(fuse(done, at(60_001)).state).toBe('WARM')
+  expect(fuse(done, at(60_000)).state).toBe('COOL')
+  expect(fuse(done, at(1)).state).toBe('COOL')
+  expect(fuse(done, at(0))).toMatchObject({ state: 'COLD', color: '#8a8a8a' })
+  expect(fuse({ ...loop, ttl: 0 }, at(0)).ttl).toBe(300_000) // an agent's lifetime unseen: 5 minutes
+  expect(fuse({ ...loop, ttl: 3_600_000 }, T0 + 3_700_000, true)).toMatchObject({ state: 'COLD', color: '#ff0033' })
+  expect(fuse({ ...loop, ttl: 0 }, T0 + 9_000_000, true)).toMatchObject({ state: 'SEEN', ttl: 0 }) // main's unseen: no countdown
+})
+
+test('tiles: most urgent first, cold last, a finished agent leaves 10 minutes after going cold', async () => {
+  const loop = { at: T0, ttl: 300_000, ctx: 1, read: 0, write: 0, done: false }
+  const now = T0 + 400_000
+  const cache = {
+    ...NOCACHE,
+    labels: { a1: 'T8 implement', a2: 'T9 review:spec', a3: 'T10 fix', a4: 'long gone', a5: '' },
+    loops: {
+      main: loop,
+      a1: { ...loop, at: T0 + 300_000 }, // running, 3:20 left
+      a3: { ...loop, at: T0 - 200_000, done: true }, // cold 5:00
+      a2: { ...loop, at: T0 + 50_000 }, // running, burned 0:50 ago
+      a4: { ...loop, at: now - 300_000 - 600_000, done: true }, // cold exactly 10 minutes: gone
+      a5: { ...loop, at: now - 300_000 - 599_999, done: true }, // cold just under: shown, by id
+    },
+  }
+  const t = tiles(cache, now, 41)
+  expect(t.total).toBe(4)
+  expect(t.lines).toHaveLength(4) // two tiles a row at 41 columns
+  expect(t.lines[0]!.map(r => r.text)).toEqual(['T9 review:spe ✗ BURN ', 'T8 implement  ▸ RUN  '])
+  expect(t.lines[1]!.map(r => r.text)).toEqual(['░░░░░░░░░░░░ -0:50   ', '▓▓▓▓▓▓▓▓░░░░ 3:20    '])
+  expect(t.lines[2]!.map(r => r.text)).toEqual([`${'a5'.padEnd(13)} ○ COLD `, 'T10 fix       ○ COLD ']) // longest cold first
+  expect(t.count('COLD')).toBe(2)
+  expect(t.count('RUN', 'BURN')).toBe(2)
+  expect(tiles(cache, now, 40).lines[0]).toHaveLength(1) // one tile a row under 41 columns
+  expect(tiles(cache, now, 10).lines[0]).toHaveLength(1) // and still one when it does not fit
+  expect(tiles(cache, now, 20, 1)).toMatchObject({ total: 4, hidden: 3 })
+})
+
+type Body = Extract<Parameters<typeof test>[1], (...a: never[]) => unknown>
+const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
+  const clock = mock.clock(on)
+  const out = (argv: readonly string[]) => argv[0] === 'sysctl' ? '131072' : argv[0] === 'vm_stat' ? VM
+    : argv[0] === 'pmset' ? (argv[2] === 'batt' ? '\t80%; discharging; 3:00 remaining' : '\tCPU_Speed_Limit \t= 100') : NET
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: out(e.argv), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a1' }))
+  on('turn.complete', () => ({ text: 'ok' }))
+  const rig = { usage: use(0, 180_000, '1h') as ReturnType<typeof use>, agent: use(0, 60_000, '5m') }
+  on('turn.step', async function* (_$, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: e.agentId ? rig.agent : rig.usage }
+  })
+  const step = async (agentId?: string) => {
+    const s = $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', messageCount: 3, ...(agentId ? { agentId } : {}) })
+    for await (const _ of s);
+    return s.result
+  }
+  const pane = (bodyRows?: number) => $.ui.mount({
+    plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon',
+    props: { bodyColumns: 60, ...(bodyRows ? { scroll: { bodyRows } } : {}) } as never,
+  })
+  return { clock, rig, step, pane }
+}
+
+test('draws the cache section from model requests and subagent spawns', async ($, on) => {
+  const { clock, rig, step } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  rig.usage = use(0, 180_000) // no lifetime named yet
+  await step()
+  await clock.advance(2000)
+  let ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /CACHE.*· SEEN :: last 0:02 ago :: ttl \? :: 180\.0k/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^░{60}$/ })).toBeDefined()
+  await ui.unmount()
+  rig.usage = use(180_000, 1_000, '1h')
+  await step()
+  await $.agent.spawn({ tool_use_id: 'w1', prompt: 'go', description: 'T8 implement', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true } as never)
+  await step('a1')
+  await clock.advance(2000)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'sysmon', surface, component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+    expect(await ui.find({ type: 'Text', text: /CACHE.*● WARM :: 59:58 left :: ttl 1h :: 181\.0k/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^▓{60}$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /SUB.*1 :: 1 run · 0 low · 0 burn · 0 warm$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /T8 implement  ▸ RUN/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /HIT.*99\.4% :: read 180\.0k · write 1\.0k/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /BILL.*no rebuilds/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /next turn rewrites/ })).toBeUndefined()
+    await ui.unmount()
+  }
+  // the agent finishes: its tile cools instead of burning
+  await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer', turnId: 'x', agentId: 'a1' })
+  ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /SUB.*1 :: 0 run · 0 low · 0 burn · 1 warm/ })).toBeDefined()
+  await ui.unmount()
+  // past the hour main goes cold and says what the next turn costs
+  await clock.advance(3_600_000 - 3000)
+  ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /CACHE.*◐ COOL :: 0:01 left/ })).toBeDefined()
+  await ui.unmount()
+  await clock.advance(1000)
+  ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /CACHE.*○ COLD :: cold 0:00/ })).toBeDefined()
+  await ui.unmount()
+  await clock.advance(5000)
+  ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /CACHE.*○ COLD :: cold 0:05/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /next turn rewrites 181\.0k tok/ })).toBeDefined()
+  await ui.unmount()
+  rig.usage = use(0, 182_000, '1h')
+  await step()
+  ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /BILL.*rebuilt after a pause :: main 1 \(182\.0k\) :: agents 0 \(0\)/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the cache rows count toward fitting the graphs to the pane', async ($, on) => {
+  const { clock, rig, step, pane } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await step()
+  await $.agent.spawn({ tool_use_id: 'w1', prompt: 'go', description: 'T8 implement', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true } as never)
+  await step('a1')
+  await clock.advance(1000)
+  // text rows: UP, AGT, PWR, CACHE, its bar, SUB, 2 tile rows, BILL = 9; Clawd 4; graphs MEM RX TX TPS HIT = 5
+  const brailleRows = async (room: number) => {
+    const ui = await pane(room)
+    const n = (await ui.findAll({ type: 'Text' })).filter(t => /^[\u2800-\u28ff]+$/.test(t.text)).length
+    await ui.unmount()
+    return n / 5
+  }
+  expect(await brailleRows(33)).toBe(3) // (33 - 13) / 5 - 1
+  expect(await brailleRows(32)).toBe(2)
+  expect(await brailleRows(37)).toBe(3)
+  expect(await brailleRows(38)).toBe(4)
+  // a cold main adds its warning row
+  await clock.advance(3_600_000)
+  expect(await brailleRows(34)).toBe(3)
+  expect(await brailleRows(33)).toBe(2)
+  void rig
+})
+
+test('the power row and the compaction marks count toward the fit too', async ($, on) => {
+  const { step, pane, clock } = paneRig($, on)
+  const ctx = [40_000, 100_000, 20_000]
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: ctx.shift() ?? 0, window: 200_000 } } }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await step()
+  await $.agent.spawn({ tool_use_id: 'w1', prompt: 'go', description: 'T8 implement', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true } as never)
+  await step('a1')
+  const turn = { answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' as const }
+  await $.turn.complete({ ...turn, turnId: 't1' })
+  await $.turn.complete({ ...turn, turnId: 't2' }) // 100k to 20k: a compaction mark
+  await clock.advance(5000) // the slow pass reads the battery
+  // text rows: UP, AGT, PWR, marks, CACHE, bar, SUB, 2 tile rows, BILL = 10; Clawd 4; graphs MEM RX TX TPS TOK HIT = 6
+  const tight = await pane(42) // (42 - 14) / 6 - 1 = 3 braille rows; either row left uncounted makes it 4
+  const m = (await tight.findAll({ type: 'Text' })).filter(t => /^[\u2800-\u28ff]+$/.test(t.text)).length
+  await tight.unmount()
+  expect(m / 6).toBe(3)
 })
