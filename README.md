@@ -51,11 +51,11 @@ adds a point after each turn.
 - **TOK**: a red `▼` marks each turn where the context fell 30% or more (a compaction or `/clear`).
 
 - **CACHE**: the main conversation's prompt cache counting down to cold: `● WARM`, `◐ COOL`
-  in the last fifth, `○ COLD` once it lapsed, with what the next turn writes again. The lifetime
+  in the last fifth, `○ COLD` in blue once it lapsed, with what the next turn writes again. The lifetime
   (1h or 5m) comes from each request's own cache-write split; the clock runs from the request's start.
 - **SUB**: a tile per subagent (workflow agents included) with its 5-minute cache fuse. A running
   agent's fuse burns while it waits on a tool: `◐ LOW` under a minute, `✗ BURN` once it ran out
-  (its next request rebuilds the cache). Finished agents cool to `○ COLD`, which costs nothing.
+  (its next request rebuilds the cache). Finished agents cool to a blue `○ COLD`, which costs nothing.
 - **HIT**: the share of each main request's prompt the cache served.
 - **BILL**: requests that came more than 5 minutes after the last and found the cache gone,
   for main and for agents, with the tokens they wrote again.

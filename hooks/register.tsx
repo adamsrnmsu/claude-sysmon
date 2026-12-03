@@ -171,6 +171,7 @@ export type Fuse = { state: string; glyph: string; color: string; left: number; 
 
 // Where a loop's cache stands now. A running agent's clock runs while it waits on a tool: under a minute
 // left is LOW, run out is BURN (its next request rebuilds). A finished agent going cold costs nothing.
+// Cold is blue, main's and an agent's alike.
 // Main with no lifetime seen yet (no request has named one) has no countdown.
 export const fuse = (l: Loop, now: number, isMain = false): Fuse => {
   const ttl = l.ttl || (isMain ? 0 : FIVE)
@@ -183,7 +184,7 @@ export const fuse = (l: Loop, now: number, isMain = false): Fuse => {
   }
   return left > ttl / 5 ? { state: 'WARM', glyph: '●', color: GREEN, left, ttl }
     : left > 0 ? { state: 'COOL', glyph: '◐', color: AMBER, left, ttl }
-    : { state: 'COLD', glyph: '○', color: isMain ? RED : DIM, left, ttl }
+    : { state: 'COLD', glyph: '○', color: BLUE, left, ttl }
 }
 
 // Time left on a fuse, or how long past it, signed
@@ -526,7 +527,7 @@ export const register: Register = on => {
         row('CACHE', `${mf.glyph} ${mf.state} :: ${!mf.ttl ? `last ${clock(s.now - mainLoop.at)} ago` : mf.state === 'COLD' ? `cold ${clock(-mf.left)}` : `${clock(mf.left)} left`} :: ttl ${ttlTag} :: ${kTok(mainLoop.ctx)}`,
           mf.state === 'WARM' ? CYAN : mf.color),
         <Text color={mf.color}>{bar(mf.ttl && (mf.left / mf.ttl) * 100, cols)}</Text>,
-        ...(mf.state === 'COLD' ? [<Text color={RED} wrap="truncate">{`!! next turn rewrites ${kTok(mainLoop.ctx)} tok`}</Text>] : []),
+        ...(mf.state === 'COLD' ? [<Text color={BLUE} wrap="truncate">{`!! next turn rewrites ${kTok(mainLoop.ctx)} tok`}</Text>] : []),
       ] : []),
       ...(tl.total ? [
         row('SUB', `${tl.total} :: ${tl.count('RUN')} run · ${tl.count('LOW')} low · ${tl.count('BURN')} burn · ${tl.count('WARM', 'COOL')} warm${tl.hidden ? ` :: +${tl.hidden} more` : ''}`, MAGENTA),

@@ -299,9 +299,9 @@ test('fuses: running agents burn while they wait, finished ones cool, main warns
   expect(fuse(done, at(60_001)).state).toBe('WARM')
   expect(fuse(done, at(60_000)).state).toBe('COOL')
   expect(fuse(done, at(1)).state).toBe('COOL')
-  expect(fuse(done, at(0))).toMatchObject({ state: 'COLD', color: '#8a8a8a' })
+  expect(fuse(done, at(0))).toMatchObject({ state: 'COLD', color: '#4da6ff' })
   expect(fuse({ ...loop, ttl: 0 }, at(0)).ttl).toBe(300_000) // an agent's lifetime unseen: 5 minutes
-  expect(fuse({ ...loop, ttl: 3_600_000 }, T0 + 3_700_000, true)).toMatchObject({ state: 'COLD', color: '#ff0033' })
+  expect(fuse({ ...loop, ttl: 3_600_000 }, T0 + 3_700_000, true)).toMatchObject({ state: 'COLD', color: '#4da6ff' })
   expect(fuse({ ...loop, ttl: 0 }, T0 + 9_000_000, true)).toMatchObject({ state: 'SEEN', ttl: 0 }) // main's unseen: no countdown
 })
 
@@ -403,7 +403,10 @@ test('draws the cache section from model requests and subagent spawns', async ($
   await clock.advance(5000)
   ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
   expect(await ui.find({ type: 'Text', text: /CACHE.*○ COLD :: cold 0:05/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /next turn rewrites 181\.0k tok/ })).toBeDefined()
+  // cold is blue: the row, its bar and the warning
+  expect((await ui.find({ type: 'Text', text: /^○ COLD :: cold 0:05/ }))?.props.color).toBe('#4da6ff')
+  expect((await ui.find({ type: 'Text', text: /^░{60}$/ }))?.props.color).toBe('#4da6ff')
+  expect((await ui.find({ type: 'Text', text: /next turn rewrites 181\.0k tok/ }))?.props.color).toBe('#4da6ff')
   await ui.unmount()
   rig.usage = use(0, 182_000, '1h')
   await step()
