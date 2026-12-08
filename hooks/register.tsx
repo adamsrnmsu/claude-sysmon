@@ -14,6 +14,7 @@ const CLAY = '#d97757'
 const PINK = '#ff79c6'
 const HAT = '#b0b0ff'
 const WOOD = '#a0522d'
+const LEAF = '#7ccf5a'
 const CYAN = '#00ffff'
 const MAGENTA = '#ff00ff'
 const AMBER = '#ffd000'
@@ -283,22 +284,39 @@ const CLAWD = {
   stroke: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘\\', '▝▀▀▀▀▀▀▀▀▘'],
   hop: [' ▐▛███▜▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   ', '          '],
 }
+// Clawd's dino friend, facing left toward Clawd, the same 4-row box with headroom on top; STEP is its other stride
+const DINO = ['        ', '▀█▄     ', ' ▐████▄▖', '  ▘▘ ▘▘ ']
+const STEP = '  ▝▘ ▝▘ '
+const MEET = 14 // the dino's column beside Clawd; the spark of the high five sits 2 left of it
 const TRIP = 120 // ponytail: a trip every 2 minutes at a fixed time; randomize if it feels too regular
 const SPEED = 3 // columns a second
+
+// A sprite's 4 rows moved down y rows (up when y is negative), what leaves the box cut off
+export const shift = (rows: string[], y: number) =>
+  Array.from({ length: 4 }, (_, i) => rows[i - y] ?? ' '.repeat(rows[0]!.length))
+
+type Dino = { x: number; y: number; step: boolean }
 // What Clawd does this second: a trick now and then and a blink between, or just blinks
 // while it relays what waits on the person. Once a TRIP it crosses the bottom from its spot
-// (x, columns right of it) until it leaves the pane's right edge, by canoe or hopping in
-// turn; no room means no trip. Pure in s.now, so the pane's own once-a-second
-// redraw animates it.
-export const clawd = (s: Samples, waiting: boolean, cols: number): { pose: keyof typeof CLAWD; say: string; x: number } => {
+// (x, columns right of it) until it leaves the pane's right edge, by canoe or hopping;
+// or, every third trip, the dino visits. No room means no trip. Pure in s.now, so the
+// pane's own once-a-second redraw animates it.
+export const clawd = (s: Samples, waiting: boolean, cols: number): { pose: keyof typeof CLAWD; say: string; x: number; dino?: Dino } => {
   const t = Math.floor(s.now / 1000)
   const blink = { pose: t % 15 === 0 ? 'blink' : 'idle', say: '', x: 0 } as const
   if (waiting) return blink
   if (last(s.tps) > 0) return { pose: 'idle', say: '...', x: 0 }
   const k = (t % TRIP) - TRIP / 2 // seconds into this cycle's trip, which starts halfway through
   const x = k * SPEED
-  if (k >= 0 && x < cols - 2) {
-    return Math.floor(t / TRIP) % 2 === 0
+  const mode = Math.floor(t / TRIP) % 3
+  if (k >= 0 && mode === 2 && cols >= 24) {
+    // The dino walks in from the right edge to Clawd, they jump for a high five, land, and it sinks away
+    const n = k - Math.ceil((cols - MEET) / SPEED) // seconds since it reached Clawd
+    if (n < 0) return { pose: 'idle', say: '', x: 0, dino: { x: cols - x, y: 0, step: k % 2 === 1 } }
+    if (n < 4) return { pose: n ? 'idle' : 'hop', say: '', x: 0, dino: { x: MEET, y: n - 1, step: false } }
+  }
+  if (k >= 0 && mode < 2 && x < cols - 2) {
+    return mode === 0
       ? { pose: k % 2 ? 'stroke' : 'canoe', say: '', x }
       : { pose: k % 2 ? 'hop' : 'idle', say: '', x }
   }
@@ -313,9 +331,10 @@ export const clawd = (s: Samples, waiting: boolean, cols: number): { pose: keyof
 }
 
 // Clawd's rows as colored runs, `cols` the pane's width; the attention lines (at most two) are what it says.
-// A canoe is wood with a wake of water behind it.
+// A canoe is wood with a wake of water behind it. A visiting dino is drawn from its column on, with the
+// high five's spark in front of it.
 export const clawdRows = (s: Samples, attn: string[], cols: number) => {
-  const { pose, say, x } = clawd(s, attn.length > 0, cols)
+  const { pose, say, x, dino } = clawd(s, attn.length > 0, cols)
   const hatted = pose === 'hat' || pose === 'tip'
   const boat = pose === 'canoe' || pose === 'stroke'
   const said = ['', ...(attn.length ? attn.map(line => `< ${line}`) : [say]), '', '']
@@ -323,11 +342,15 @@ export const clawdRows = (s: Samples, attn: string[], cols: number) => {
   return CLAWD[pose].map((line, i) => {
     const wake = boat && i === 3 && x ? `${lead.slice(0, -3)}~~ ` : lead
     const row = `${wake}${line} ${said[i]}`.padEnd(18)
-    return row.split(boat ? /(~+|[/\\])/ : /(✿)/).filter(Boolean).map(text => ({
+    const cut = dino && dino.x - 2 // the dino's spark column: Clawd's row stops there
+    const runs = (cut ? row.padEnd(cut).slice(0, cut) : row).split(boat ? /(~+|[/\\])/ : /(✿)/).filter(Boolean).map(text => ({
       text,
       color: text === '✿' ? PINK : boat && text.startsWith('~') ? BLUE
         : boat && (i === 3 || text === '/' || text === '\\') ? WOOD : hatted && i === 0 ? HAT : CLAY,
     }))
+    if (!dino) return runs
+    const d = shift([...DINO.slice(0, 3), dino.step ? STEP : DINO[3]!], dino.y)
+    return [...runs, { text: i === 0 && dino.y < 0 ? '✶' : ' ', color: AMBER }, { text: ` ${d[i]}`, color: LEAF }]
   })
 }
 
