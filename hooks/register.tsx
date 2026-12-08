@@ -13,6 +13,7 @@ const BLUE = '#4da6ff'
 const CLAY = '#d97757'
 const PINK = '#ff79c6'
 const HAT = '#b0b0ff'
+const WOOD = '#a0522d'
 const CYAN = '#00ffff'
 const MAGENTA = '#ff00ff'
 const AMBER = '#ffd000'
@@ -277,35 +278,55 @@ const CLAWD = {
   bloom: ['        ✿ ', ' ▐▛███▜▌▐ ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   '],
   hat: ['  ▄███▄   ', ' ▐▛███▜▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   '],
   tip: ['   ▄███▄  ', ' ▐▛███▜▌▝ ', '▝▜█████▛  ', '  ▘▘ ▝▝   '],
+  // Trips: in a canoe, the paddle one side then the other; a hop, all of Clawd a row up
+  canoe: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘/', '▝▀▀▀▀▀▀▀▀▘'],
+  stroke: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘\\', '▝▀▀▀▀▀▀▀▀▘'],
+  hop: [' ▐▛███▜▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   ', '          '],
 }
-// What Clawd does this second, standing in place: a trick now and then and a blink
-// between, or just blinks while it relays what waits on the person. Pure in s.now, so
-// the pane's own once-a-second redraw animates it.
-export const clawd = (s: Samples, waiting = false): { pose: keyof typeof CLAWD; say: string } => {
+const TRIP = 120 // ponytail: a trip every 2 minutes at a fixed time; randomize if it feels too regular
+const SPEED = 3 // columns a second
+// What Clawd does this second: a trick now and then and a blink between, or just blinks
+// while it relays what waits on the person. Once a TRIP it crosses the bottom from its spot
+// (x, columns right of it) until it leaves the pane's right edge, by canoe or hopping in
+// turn; no room means no trip. Pure in s.now, so the pane's own once-a-second
+// redraw animates it.
+export const clawd = (s: Samples, waiting: boolean, cols: number): { pose: keyof typeof CLAWD; say: string; x: number } => {
   const t = Math.floor(s.now / 1000)
-  const blink = { pose: t % 15 === 0 ? 'blink' : 'idle', say: '' } as const
+  const blink = { pose: t % 15 === 0 ? 'blink' : 'idle', say: '', x: 0 } as const
   if (waiting) return blink
-  if (last(s.tps) > 0) return { pose: 'idle', say: '...' }
+  if (last(s.tps) > 0) return { pose: 'idle', say: '...', x: 0 }
+  const k = (t % TRIP) - TRIP / 2 // seconds into this cycle's trip, which starts halfway through
+  const x = k * SPEED
+  if (k >= 0 && x < cols - 2) {
+    return Math.floor(t / TRIP) % 2 === 0
+      ? { pose: k % 2 ? 'stroke' : 'canoe', say: '', x }
+      : { pose: k % 2 ? 'hop' : 'idle', say: '', x }
+  }
   const beat = t % 20 // ponytail: tricks on a fixed 20s cycle; randomize if it feels too regular
   if (beat >= 4) return blink
   switch (Math.floor(t / 20) % 4) {
-    case 0: return { pose: 'blink', say: beat % 2 ? 'zZ' : 'z' }
-    case 1: return { pose: (['reach', 'flower', 'bloom', 'bloom'] as const)[beat]!, say: beat > 1 ? 'ta-da' : '' }
-    case 2: return { pose: t % 2 ? 'tip' : 'hat', say: t % 2 ? 'fancy' : '' }
-    default: return { pose: 'idle', say: '?' }
+    case 0: return { pose: 'blink', say: beat % 2 ? 'zZ' : 'z', x: 0 }
+    case 1: return { pose: (['reach', 'flower', 'bloom', 'bloom'] as const)[beat]!, say: beat > 1 ? 'ta-da' : '', x: 0 }
+    case 2: return { pose: t % 2 ? 'tip' : 'hat', say: t % 2 ? 'fancy' : '', x: 0 }
+    default: return { pose: 'idle', say: '?', x: 0 }
   }
 }
 
-// Clawd's rows as colored runs; the attention lines (at most two) are what it says
-export const clawdRows = (s: Samples, attn: string[] = []) => {
-  const { pose, say } = clawd(s, attn.length > 0)
+// Clawd's rows as colored runs, `cols` the pane's width; the attention lines (at most two) are what it says.
+// A canoe is wood with a wake of water behind it.
+export const clawdRows = (s: Samples, attn: string[], cols: number) => {
+  const { pose, say, x } = clawd(s, attn.length > 0, cols)
   const hatted = pose === 'hat' || pose === 'tip'
-  const said = attn.length ? ['', ...attn.map(line => `< ${line}`)] : ['', say]
+  const boat = pose === 'canoe' || pose === 'stroke'
+  const said = ['', ...(attn.length ? attn.map(line => `< ${line}`) : [say]), '', '']
+  const lead = ' '.repeat(2 + x)
   return CLAWD[pose].map((line, i) => {
-    const row = `  ${line} ${said[i] ?? ''}`.padEnd(18)
-    return row.split(/(✿)/).filter(Boolean).map(text => ({
+    const wake = boat && i === 3 && x ? `${lead.slice(0, -3)}~~ ` : lead
+    const row = `${wake}${line} ${said[i]}`.padEnd(18)
+    return row.split(boat ? /(~+|[/\\])/ : /(✿)/).filter(Boolean).map(text => ({
       text,
-      color: text === '✿' ? PINK : hatted && i === 0 ? HAT : CLAY,
+      color: text === '✿' ? PINK : boat && text.startsWith('~') ? BLUE
+        : boat && (i === 3 || text === '/' || text === '\\') ? WOOD : hatted && i === 0 ? HAT : CLAY,
     }))
   })
 }
@@ -571,7 +592,7 @@ export const register: Register = on => {
         {cacheRows}
         {mainLoop && graph('HIT', `${last(c.hits).toFixed(1)}% :: read ${kTok(mainLoop.read)} · write ${kTok(mainLoop.write)}`, c.hits, 100, MAGENTA)}
         {billRows}
-        {pet && clawdRows(s, shown).map(runs => (
+        {pet && clawdRows(s, shown, cols).map(runs => (
           <Text wrap="truncate">{runs.map(r => <Text color={r.color}>{r.text}</Text>)}</Text>
         ))}
       </Box>
