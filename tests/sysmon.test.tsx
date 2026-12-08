@@ -202,21 +202,55 @@ test('sums agents and attention across live sessions from registry and heartbeat
 
 test('Clawd stands still, says what waits on the person and does a trick now and then', async () => {
   const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
-  expect(clawd({ ...calm, mem: [95], now: 11_000 }).say).toBe('') // no alarm reaction
-  expect(clawd({ ...calm, now: 41_000 }, true)).toEqual({ pose: 'idle', say: '' }) // no trick while relaying
-  expect(clawdRows(calm, ['session x :: needs you'])[1]!.map(r => r.text).join('')).toMatch(/< session x :: needs you/)
-  expect(clawd({ ...calm, tps: [40] }).say).toBe('...')
-  expect(clawd({ ...calm, now: 1_000 }).say).toBe('zZ') // first cycle: a nap
-  expect(clawd({ ...calm, now: 15_000 })).toEqual({ pose: 'blink', say: '' })
-  expect(clawd({ ...calm, now: 10_000 })).toEqual({ pose: 'idle', say: '' }) // a blink every 15s, not 5s
-  expect(clawd({ ...calm, now: 11_000 })).toEqual({ pose: 'idle', say: '' })
+  expect(clawd({ ...calm, mem: [95], now: 11_000 }, false, 0).say).toBe('') // no alarm reaction
+  expect(clawd({ ...calm, now: 41_000 }, true, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // no trick while relaying
+  expect(clawdRows(calm, ['session x :: needs you'], 0)[1]!.map(r => r.text).join('')).toMatch(/< session x :: needs you/)
+  expect(clawd({ ...calm, tps: [40] }, false, 0).say).toBe('...')
+  expect(clawd({ ...calm, tps: [0.5] }, false, 0).say).toBe('...') // any streaming at all
+  expect(clawd({ ...calm, now: 21_000 }, false, 0).say).toBe('') // the flower comes out before the ta-da
+  expect(clawdRows(calm, [], 0)[0]!.every(r => r.color === '#d97757')).toBe(true) // no hat, no hat color
+  expect(clawd({ ...calm, now: 1_000 }, false, 0).say).toBe('zZ') // first cycle: a nap
+  expect(clawd({ ...calm, now: 15_000 }, false, 0)).toEqual({ pose: 'blink', say: '', x: 0 })
+  expect(clawd({ ...calm, now: 10_000 }, false, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // a blink every 15s, not 5s
+  expect(clawd({ ...calm, now: 11_000 }, false, 0)).toEqual({ pose: 'idle', say: '', x: 0 })
   // second cycle pulls out a flower, third puts on a hat
-  expect(clawdRows({ ...calm, now: 22_000 })[0]).toContainEqual({ text: '✿', color: '#ff79c6' })
-  expect(clawdRows({ ...calm, now: 40_000 })[0]!.some(r => r.text.includes('▄███▄') && r.color === '#b0b0ff')).toBe(true)
+  expect(clawdRows({ ...calm, now: 22_000 }, [], 0)[0]).toContainEqual({ text: '✿', color: '#ff79c6' })
+  expect(clawdRows({ ...calm, now: 40_000 }, [], 0)[0]!.some(r => r.text.includes('▄███▄') && r.color === '#b0b0ff')).toBe(true)
   // every frame is the same width and Clawd's feet never move
-  const rows = Array.from({ length: 120 }, (_, t) => clawdRows({ ...calm, now: t * 1000 }))
+  const rows = Array.from({ length: 120 }, (_, t) => clawdRows({ ...calm, now: t * 1000 }, [], 0))
   expect(new Set(rows.flat().map(r => r.map(x => x.text).join('').length)).size).toBe(1)
   expect(new Set(rows.map(r => r[3]!.map(x => x.text).join(''))).size).toBe(1)
+})
+
+test('Clawd crosses the bottom once every 2 minutes, by canoe and then by hopping', () => {
+  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
+  const at = (sec: number, cols = 40) => clawd({ ...calm, now: sec * 1000 }, false, cols)
+  expect(at(59)).toEqual({ pose: 'idle', say: '', x: 0 }) // home until halfway through the cycle
+  expect(at(60)).toEqual({ pose: 'canoe', say: '', x: 0 })
+  expect(at(61)).toEqual({ pose: 'stroke', say: '', x: 3 }) // 3 columns a second, the paddle on the other side
+  expect(at(72).x).toBe(36)
+  expect(at(73).x).toBe(0) // off the right edge of a 40-column pane: home again
+  expect(at(181)).toEqual({ pose: 'hop', say: '', x: 3 }) // the next trip hops
+  expect(at(182)).toEqual({ pose: 'idle', say: '', x: 6 })
+  expect(at(61, 0).x).toBe(0) // no room, no trip
+  expect(clawd({ ...calm, now: 61_000 }, true, 40).x).toBe(0) // not while relaying
+  expect(clawd({ ...calm, tps: [40], now: 61_000 }, false, 40).x).toBe(0) // nor while streaming
+  // the canoe is wood with blue water behind it, and Clawd moved right
+  const rows = clawdRows({ ...calm, now: 62_000 }, [], 40)
+  expect(rows[3]!.map(r => r.text).join('')).toMatch(/^ {5}~~ ▝▀{8}▘/)
+  expect(rows[3]).toContainEqual({ text: '~~', color: '#4da6ff' })
+  expect(rows[2]).toContainEqual({ text: '/', color: '#a0522d' })
+  expect(rows.slice(0, 3).flat().some(r => r.text.includes('~'))).toBe(false) // the wake is on the water row alone
+  expect(rows[1]!.find(r => r.text.includes('▐▛'))!.color).toBe('#d97757') // Clawd stays clay in the canoe
+  expect(clawdRows({ ...calm, now: 61_000 }, [], 40)[2]).toContainEqual({ text: '\\', color: '#a0522d' })
+  expect(clawdRows({ ...calm, now: 60_000 }, [], 40)[3]!.map(r => r.text).join('')).toMatch(/^ {2}▝▀/) // no wake before it moves
+  expect(at(72, 38).x).toBe(0) // its last step would put it on the edge column: home instead
+  // a hop is all clay, with no water
+  const hop = clawdRows({ ...calm, now: 181_000 }, [], 40)
+  expect(hop.flat().every(r => r.color === '#d97757')).toBe(true)
+  expect(hop[3]!.map(r => r.text).join('')).toBe(' '.repeat(18))
+  // one attention line is enough to keep Clawd home
+  expect(clawdRows({ ...calm, now: 61_000 }, ['a'], 40)[3]!.map(r => r.text).join('')).toMatch(/^ {4}▘▘/)
 })
 
 const NOCACHE = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
