@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fuse, graphRows, parseNetstat, parsePmset, parseVmStat, peers, rate, signed, tiles, ttlOf } from '../hooks/register'
+import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fuse, graphRows, parseNetstat, parsePmset, parseVmStat, peers, rate, shift, signed, tiles, ttlOf } from '../hooks/register'
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
 Pages free:                                     4797.
@@ -251,6 +251,36 @@ test('Clawd crosses the bottom once every 2 minutes, by canoe and then by hoppin
   expect(hop[3]!.map(r => r.text).join('')).toBe(' '.repeat(18))
   // one attention line is enough to keep Clawd home
   expect(clawdRows({ ...calm, now: 61_000 }, ['a'], 40)[3]!.map(r => r.text).join('')).toMatch(/^ {4}▘▘/)
+})
+
+test('every third trip a dino walks in, high-fives Clawd and sinks away', () => {
+  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
+  const at = (sec: number, cols = 40) => clawd({ ...calm, now: sec * 1000 }, false, cols)
+  const text = (sec: number, row: number) => clawdRows({ ...calm, now: sec * 1000 }, [], 40)[row]!.map(r => r.text).join('')
+  // in a 40-column pane it walks 26 columns to Clawd in 9 seconds, from the right edge, a stride a second
+  expect(at(300)).toEqual({ pose: 'idle', say: '', x: 0, dino: { x: 40, y: 0, step: false } })
+  expect(at(301)).toEqual({ pose: 'idle', say: '', x: 0, dino: { x: 37, y: 0, step: true } })
+  expect(at(308).dino).toEqual({ x: 16, y: 0, step: false })
+  expect(at(309)).toEqual({ pose: 'hop', say: '', x: 0, dino: { x: 14, y: -1, step: false } }) // up for the high five
+  expect(at(310)).toEqual({ pose: 'idle', say: '', x: 0, dino: { x: 14, y: 0, step: false } }) // down again
+  expect(at(311).dino).toEqual({ x: 14, y: 1, step: false }) // sinking
+  expect(at(312).dino).toEqual({ x: 14, y: 2, step: false })
+  expect(at(313).dino).toBeUndefined() // gone
+  expect(at(300, 23).dino).toBeUndefined() // no room for two
+  expect(at(300, 24).dino).toBeDefined()
+  expect(at(420).pose).toBe('canoe') // then the canoe again
+  // the drawing: a stride, the spark between their heads, the dino in leaf green
+  expect(text(301, 3)).toBe('    ▘▘ ▝▝'.padEnd(35) + '    ▝▘ ▝▘ ') // Clawd's feet, then the dino's at column 37
+  expect(text(309, 0)).toBe('   ▐▛███▜▌  ✶ ▀█▄     ')
+  expect(clawdRows({ ...calm, now: 309_000 }, [], 40)[0]).toContainEqual({ text: '✶', color: '#ffd000' })
+  expect(clawdRows({ ...calm, now: 310_000 }, [], 40)[1]).toContainEqual({ text: ' ▀█▄     ', color: '#7ccf5a' })
+  expect(text(310, 0)).toBe(' '.repeat(22)) // no spark once they land
+  expect(text(311, 2)).toBe('  ▝▜█████▛▘   ▀█▄     ')
+  expect(shift(['a', 'b', 'c', 'd'], -1)).toEqual(['b', 'c', 'd', ' '])
+  expect(shift(['a', 'b', 'c', 'd'], 2)).toEqual([' ', ' ', 'a', 'b'])
+  expect(shift(['a', 'bb', 'c', 'd'], 1)).toEqual([' ', 'a', 'bb', 'c']) // blank rows as wide as the top row
+  expect(shift(['a', '', 'c', 'd'], 0)).toEqual(['a', '', 'c', 'd']) // an empty row stays empty
+  expect(at(301, 23).x).toBe(0) // a dino trip with no room is no trip at all
 })
 
 const NOCACHE = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
