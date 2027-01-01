@@ -3,11 +3,11 @@
   "owner": {
     "name": "adamsrnmsu"
   },
+  "description": "Hacker-style live pane for Claude Code: system load, network and token graphs, rate limits, cost and agent attention",
   "plugins": [
     {
       "name": "sysmon",
       "source": "./"
     }
-  ],
-  "description": "Hacker-style live pane for Claude Code: system graphs, rate limits, cost and agent attention"
+  ]
 }

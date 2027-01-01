@@ -1,10 +1,27 @@
 {
   "name": "sysmon",
-  "version": "0.5.3",
-  "description": "Hacker-style live pane: memory, network, tokens/sec and context graphs, prompt-cache countdowns and agent fuses, rate limits, cost, battery and agent attention",
-  "types": "./types/index.d.ts",
+  "displayName": "Sysmon",
+  "version": "0.6.0",
+  "description": "Hacker-style live pane: memory and CPU load, network, tokens/sec and context graphs, prompt-cache countdowns and agent fuses, rate limits, cost, battery and agent attention",
   "author": {
     "name": "adamsrnmsu"
   },
-  "license": "GPL-3.0-only"
+  "homepage": "https://adamsrnmsu.github.io/claude-sysmon/",
+  "repository": "https://github.com/adamsrnmsu/claude-sysmon",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "mod",
+    "pane",
+    "system-monitor",
+    "prompt-cache",
+    "rate-limits",
+    "macos"
+  ],
+  "engines": {
+    "claude-code": ">=2.1.331"
+  },
+  "network": {
+    "hosts": []
+  },
+  "types": "./types/index.d.ts"
 }

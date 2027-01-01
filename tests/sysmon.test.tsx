@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { AgentInfo } from 'claude-code'
 
-import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fuse, graphRows, parseNetstat, parsePmset, parseVmStat, peers, rate, shift, signed, tiles, ttlOf } from '../hooks/register'
+import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fit, fuse, graphRows, parseIostat, parseNetstat, parsePmset, parseVmStat, rate, shift, shortRows, signed, tiles, ttlOf } from '../hooks/register'
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
 Pages free:                                     4797.
@@ -13,6 +14,25 @@ lo0        16384 <Link#1>                         50     0       9999       50  
 en0        1500  <Link#6>    02:00:00:00:00:01  3103464     0 4000     834989     0  900     0
 en0        1500  10.0.0        host.lan         3103464     - 4000     834989     -  900     -
 utun0      1380  <Link#20>                         5     0        100        5     0         50     0`
+
+// iostat -n 0 -w 1 -c 2: the first row is the average since boot, the second the second just gone
+const IOSTAT = `      cpu    load average
+ us sy id   1m   5m   15m
+  3  2 95  2.28 2.37 2.25
+ 30 12 58  2.42 2.40 2.26
+`
+
+// An entry of $.agent.list(): the fields the pane reads, over the rest at rest
+const agent = (a: Pick<AgentInfo, 'id' | 'description' | 'type' | 'status'> & Partial<AgentInfo>): AgentInfo =>
+  ({ kind: 'local_agent', taskStatus: 'running', label: a.description, startTime: 0, cwd: '/tmp', tokenCount: 0, tokenSamples: [], hasRow: true, ...a })
+
+test('parses the CPU load from the last second of iostat, not the average since boot', async () => {
+  expect(parseIostat(IOSTAT)).toEqual({ percent: 42, load: [2.42, 2.4, 2.26] })
+  expect(parseIostat('100  0  0  15.01 9.00 4.00\n')).toEqual({ percent: 100, load: [15.01, 9, 4] })
+  expect(parseIostat('')).toBeNull() // no iostat here
+  expect(parseIostat('iostat: sysctl(kern.boottime) failed: Operation not permitted')).toBeNull()
+  expect(parseIostat(' us sy id   1m   5m   15m')).toBeNull() // cut off after its header
+})
 
 test('parses macOS vm_stat and netstat output', async () => {
   expect(parseVmStat(VM)).toBe(16 * 4096)
@@ -31,14 +51,14 @@ test('braille draws a right-aligned line joined between points', async () => {
   expect(braille([0, 50, 100], 100, 2, 3)).toHaveLength(2)
 })
 
-test('samples every second and draws three graphs in the pane', async ($, on) => {
+test('samples every second and draws the network and token-speed graphs in the pane', async ($, on) => {
   const clock = mock.clock(on)
   let rx = 4000
   on('process.run', ($, e) => {
     const cmd = e.argv[0]
     if (cmd === 'sysctl') return { value: { exitCode: 0, stdout: String(16 * 4096 * 2), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (cmd === 'vm_stat') return { value: { exitCode: 0, stdout: VM, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-    rx += 2048
+    if (cmd === 'netstat') rx += 2048
     return { value: { exitCode: 0, stdout: NET.replace(' 4000 ', ` ${rx} `), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -64,21 +84,23 @@ test('samples every second and draws three graphs in the pane', async ($, on) =>
 
 test('records context tokens after each main-thread turn', async ($, on) => {
   const clock = mock.clock(on)
-  let tokens = 20000 // session.start reads usage once (40k) before the two turns
+  let tokens = 40_000
   on('process.run', (_$, e) => ({
     value: { exitCode: 0, stdout: e.argv[0] === 'sysctl' ? '131072' : e.argv[0] === 'vm_stat' ? VM : NET, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
   }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true as const } }))
-  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: (tokens += 20000), window: 200000 } } }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens, window: 200000 } } }))
   on('turn.complete', () => ({ text: 'ok' }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await clock.advance(1000)
   const turn = { answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' as const }
   await $.turn.complete({ ...turn, turnId: 't1' })
+  tokens = 80_000
   await $.turn.complete({ ...turn, turnId: 't2' })
-  await $.turn.complete({ ...turn, turnId: 'sub', agentId: 'a1' })
+  tokens = 5_000
+  await $.turn.complete({ ...turn, turnId: 'sub', agentId: 'a1' }) // a subagent's turn adds no point
   const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: {} as never })
   expect(await ui.find({ type: 'Text', text: /TOK.*80\.0k\/200\.0k :: 2 turns/ })).toBeDefined()
   await ui.unmount()
@@ -101,15 +123,23 @@ test('formats bars, durations, compaction marks and red lines', async () => {
   // 100k then 30k is a compaction: its mark lands in the right cell of a 2-cell row
   expect(drops([100, 120, 100, 30], 2)).toBe(' ▼')
   expect(drops([100, 90, 80], 2)).toBe('  ')
-  expect(graphRows(0, 5, 5)).toBe(4) // no room given: full height
-  expect(graphRows(60, 5, 5)).toBe(4) // tall pane: capped
-  expect(graphRows(25, 5, 5)).toBe(3) // 5 text + 5 graphs of (label + 3) = 25
-  expect(graphRows(12, 5, 5)).toBe(0) // too short: label readouts only
+  // RX, TX and TPS are drawn about 15% shorter than the rest, in whole rows, and never vanish before them
+  expect([0, 1, 2, 3, 4].map(shortRows)).toEqual([0, 1, 2, 3, 3])
+  expect(graphRows(0, 5, 3, 2)).toBe(4) // no room given: full height
+  expect(graphRows(60, 5, 3, 2)).toBe(4) // tall pane: capped
+  expect(graphRows(27, 5, 3, 2)).toBe(4) // 5 text + 3 graphs of (label + 3) + 2 of (label + 4) = 27
+  expect(graphRows(26, 5, 3, 2)).toBe(3) // 5 + 5 of (label + 3) = 25
+  expect(graphRows(24, 5, 3, 2)).toBe(2)
+  expect(graphRows(15, 5, 3, 2)).toBe(1)
+  expect(graphRows(14, 5, 3, 2)).toBe(0) // too short: label readouts only
   expect(braille([1, 2], 2, 0, 3)).toEqual([])
-  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [100], window: 1000, tps: [], limits: [{ kind: 'five_hour', percentUsed: 40 }], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
+  const calm = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [100], window: 1000, tps: [], limits: [{ kind: 'five_hour', percentUsed: 40 }], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
   expect(alarms(calm)).toEqual([])
+  expect(alarms({ ...calm, mem: null })).toEqual([]) // no reading, no alarm
+  expect(alarms({ ...calm, mem: 90 })).toEqual(['MEM'])
+  expect(alarms({ ...calm, cpu: { percent: 100, load: [30, 30, 30] } })).toEqual([]) // a busy CPU is a build, not a problem
   expect(alarms({ ...calm, power: { percent: 100, state: 'charged', throttled: true } })).toEqual([]) // drawn blue
-  expect(alarms({ ...calm, mem: [95], tokens: [900], limits: [{ kind: 'five_hour', percentUsed: 92 }], power: { percent: 10, state: 'discharging', throttled: false } }))
+  expect(alarms({ ...calm, mem: 95, tokens: [900], limits: [{ kind: 'five_hour', percentUsed: 92 }], power: { percent: 10, state: 'discharging', throttled: false } }))
     .toEqual(['MEM', 'TOK', 'five_hour', 'PWR'])
 })
 
@@ -135,8 +165,8 @@ test('shows limits, power, agents and the attention lines', async ($, on) => {
   }))
   on('agent.list', () => ({
     value: [
-      { id: 'a1', description: 'scan logs', type: 'Explore', status: 'running' as const },
-      { id: 'a2', description: 'plan approval', type: 'Plan', status: 'waiting' as const, name: 'planner' },
+      agent({ id: 'a1', description: 'scan logs', type: 'Explore', status: 'running' }),
+      agent({ id: 'a2', description: 'plan approval', type: 'Plan', status: 'waiting', name: 'planner' }),
     ],
   }))
   on('env.get', () => ({ value: '/home/me' }))
@@ -152,7 +182,7 @@ test('shows limits, power, agents and the attention lines', async ($, on) => {
   const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: {} as never })
   expect(await ui.find({ type: 'Text', text: /< agent waiting :: planner/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /< job blocked :: bennu PR :: approve the plan/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /UP.*2h00m :: \$3\.00 :: \$1\.50\/hr/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /UP.*2h00m :: ~\$3\.00 :: ~\$1\.50\/hr/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /AGT.*1 running/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /5H.*62%/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /PWR.*12% discharging/ })).toBeDefined()
@@ -178,7 +208,7 @@ test('sums agents and attention across live sessions from registry and heartbeat
   on('ui.open', () => ({ value: { isPlaced: true as const } }))
   on('env.get', () => ({ value: '/h' }))
   on('session.id', () => ({ value: 'me' }))
-  on('agent.list', () => ({ value: [{ id: 'a1', description: 'scan', type: 'Explore', status: 'running' as const }] }))
+  on('agent.list', () => ({ value: [agent({ id: 'a1', description: 'scan', type: 'Explore', status: 'running' })] }))
   on('fs.list', (_$, e) => ({
     value: e.path?.endsWith('sessions') ? ['1', '2', '3', '9'].map(n => ({ name: `${n}.json`, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) : [],
   }))
@@ -201,8 +231,8 @@ test('sums agents and attention across live sessions from registry and heartbeat
 })
 
 test('Clawd stands still, says what waits on the person and does a trick now and then', async () => {
-  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
-  expect(clawd({ ...calm, mem: [95], now: 11_000 }, false, 0).say).toBe('') // no alarm reaction
+  const calm = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
+  expect(clawd({ ...calm, mem: 95, now: 11_000 }, false, 0).say).toBe('') // no alarm reaction
   expect(clawd({ ...calm, now: 41_000 }, true, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // no trick while relaying
   expect(clawdRows(calm, ['session x :: needs you'], 0)[1]!.map(r => r.text).join('')).toMatch(/< session x :: needs you/)
   expect(clawd({ ...calm, tps: [40] }, false, 0).say).toBe('...')
@@ -223,7 +253,7 @@ test('Clawd stands still, says what waits on the person and does a trick now and
 })
 
 test('Clawd crosses the bottom once every 2 minutes, by canoe and then by hopping', () => {
-  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
+  const calm = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
   const at = (sec: number, cols = 40) => clawd({ ...calm, now: sec * 1000 }, false, cols)
   expect(at(59)).toEqual({ pose: 'idle', say: '', x: 0 }) // home until halfway through the cycle
   expect(at(60)).toEqual({ pose: 'canoe', say: '', x: 0 })
@@ -254,7 +284,7 @@ test('Clawd crosses the bottom once every 2 minutes, by canoe and then by hoppin
 })
 
 test('every third trip a dino walks in, high-fives Clawd and sinks away', () => {
-  const calm = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
+  const calm = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
   const at = (sec: number, cols = 40) => clawd({ ...calm, now: sec * 1000 }, false, cols)
   const text = (sec: number, row: number) => clawdRows({ ...calm, now: sec * 1000 }, [], 40)[row]!.map(r => r.text).join('')
   // in a 40-column pane it walks 26 columns to Clawd in 9 seconds, from the right edge, a stride a second
@@ -284,7 +314,7 @@ test('every third trip a dino walks in, high-fives Clawd and sinks away', () => 
 })
 
 const NOCACHE = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
-const BASE = { mem: [50], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: NOCACHE }
+const BASE = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: NOCACHE }
 const use = (read: number, write: number, ttl?: '5m' | '1h') => ({
   input_tokens: 10, output_tokens: 50, cache_read_input_tokens: read, cache_creation_input_tokens: write, model: 'claude-opus-5-5',
   ...(ttl ? { ephemeral_5m_input_tokens: ttl === '5m' ? write : 0, ephemeral_1h_input_tokens: ttl === '1h' ? write : 0 } : {}),
@@ -387,9 +417,9 @@ test('tiles: most urgent first, cold last, a finished agent leaves 10 minutes af
   const t = tiles(cache, now, 41)
   expect(t.total).toBe(4)
   expect(t.lines).toHaveLength(4) // two tiles a row at 41 columns
-  expect(t.lines[0]!.map(r => r.text)).toEqual(['T9 review:spe ✗ BURN ', 'T8 implement  ▸ RUN  '])
-  expect(t.lines[1]!.map(r => r.text)).toEqual(['░░░░░░░░░░░░ -0:50   ', '▓▓▓▓▓▓▓▓░░░░ 3:20    '])
-  expect(t.lines[2]!.map(r => r.text)).toEqual([`${'a5'.padEnd(13)} ○ COLD `, 'T10 fix       ○ COLD ']) // longest cold first
+  expect(t.lines[0]!.map(r => r.text)).toEqual(['T9 review:spe ✗ BURN ', 'T8 implement  ▸ RUN'])
+  expect(t.lines[1]!.map(r => r.text)).toEqual(['░░░░░░░░░░░░ -0:50   ', '▓▓▓▓▓▓▓▓░░░░ 3:20'])
+  expect(t.lines[2]!.map(r => r.text)).toEqual([`${'a5'.padEnd(13)} ○ COLD `, 'T10 fix       ○ COLD']) // longest cold first
   expect(t.count('COLD')).toBe(2)
   expect(t.count('RUN', 'BURN')).toBe(2)
   expect(tiles(cache, now, 40).lines[0]).toHaveLength(1) // one tile a row under 41 columns
@@ -401,14 +431,24 @@ type Body = Extract<Parameters<typeof test>[1], (...a: never[]) => unknown>
 const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
   const clock = mock.clock(on)
   const out = (argv: readonly string[]) => argv[0] === 'sysctl' ? '131072' : argv[0] === 'vm_stat' ? VM
-    : argv[0] === 'pmset' ? (argv[2] === 'batt' ? '\t80%; discharging; 3:00 remaining' : '\tCPU_Speed_Limit \t= 100') : NET
-  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: out(e.argv), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    : argv[0] === 'iostat' ? IOSTAT : argv[0] === 'pmset' ? (argv[2] === 'batt' ? '\t80%; discharging; 3:00 remaining' : '\tCPU_Speed_Limit \t= 100') : NET
+  const ran: (readonly string[])[] = []
+  const iostat = { asked: 0, held: undefined as Promise<void> | undefined }
+  on('process.run', async (_$, e) => {
+    ran.push(e.argv)
+    if (e.argv[0] === 'iostat') {
+      iostat.asked++
+      await iostat.held
+    }
+    return { value: { exitCode: 0, stdout: out(e.argv), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true as const } }))
   on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'a1' }))
   on('turn.complete', () => ({ text: 'ok' }))
   const rig = { usage: use(0, 180_000, '1h') as ReturnType<typeof use>, agent: use(0, 60_000, '5m') }
+  // biome-ignore lint/correctness/useYield: a request that streams nothing and ends with its usage
   on('turn.step', async function* (_$, e) {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: e.agentId ? rig.agent : rig.usage }
   })
@@ -421,7 +461,7 @@ const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
     plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon',
     props: { bodyColumns: 60, ...(bodyRows ? { scroll: { bodyRows } } : {}) } as never,
   })
-  return { clock, rig, step, pane }
+  return { clock, rig, step, pane, iostat, ran }
 }
 
 test('draws the cache section from model requests and subagent spawns', async ($, on) => {
@@ -444,7 +484,7 @@ test('draws the cache section from model requests and subagent spawns', async ($
     expect(await ui.find({ type: 'Text', text: /CACHE.*● WARM :: 59:58 left :: ttl 1h :: 181\.0k/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^▓{60}$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /SUB.*1 :: 1 run · 0 low · 0 burn · 0 warm$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /T8 implement  ▸ RUN/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /T8 implement {2}▸ RUN/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /HIT.*99\.4% :: read 180\.0k · write 1\.0k/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /BILL.*no rebuilds/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /next turn rewrites/ })).toBeUndefined()
@@ -455,8 +495,10 @@ test('draws the cache section from model requests and subagent spawns', async ($
   ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
   expect(await ui.find({ type: 'Text', text: /SUB.*1 :: 0 run · 0 low · 0 burn · 1 warm/ })).toBeDefined()
   await ui.unmount()
-  // past the hour main goes cold and says what the next turn costs
-  await clock.advance(3_600_000 - 3000)
+  // past its lifetime main goes cold and says what the next turn costs (5 minutes here: an hour is a slow test)
+  rig.usage = use(180_000, 1_000, '5m')
+  await step()
+  await clock.advance(299_000)
   ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
   expect(await ui.find({ type: 'Text', text: /CACHE.*◐ COOL :: 0:01 left/ })).toBeDefined()
   await ui.unmount()
@@ -475,33 +517,32 @@ test('draws the cache section from model requests and subagent spawns', async ($
   rig.usage = use(0, 182_000, '1h')
   await step()
   ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
-  expect(await ui.find({ type: 'Text', text: /BILL.*rebuilt after a pause :: main 1 \(182\.0k\) :: agents 0 \(0\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /BILL.*main 1 \(182\.0k\) :: agents 0 \(0\) :: rebuilt after a pause/ })).toBeDefined()
   await ui.unmount()
 })
 
 test('the cache rows count toward fitting the graphs to the pane', async ($, on) => {
   const { clock, rig, step, pane } = paneRig($, on)
+  rig.usage = use(0, 180_000, '5m')
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await step()
   await $.agent.spawn({ tool_use_id: 'w1', prompt: 'go', description: 'T8 implement', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true } as never)
   await step('a1')
   await clock.advance(1000)
-  // text rows: UP, AGT, PWR, CACHE, its bar, SUB, 2 tile rows, BILL = 9; Clawd 4; graphs MEM RX TX TPS HIT = 5
+  // text rows: UP, AGT, PWR, MEM, CPU, CACHE, its bar, SUB, 2 tile rows, BILL = 11; Clawd 4; short graphs RX TX TPS, tall HIT
   const brailleRows = async (room: number) => {
     const ui = await pane(room)
     const n = (await ui.findAll({ type: 'Text' })).filter(t => /^[\u2800-\u28ff]+$/.test(t.text)).length
     await ui.unmount()
-    return n / 5
+    return n
   }
-  expect(await brailleRows(33)).toBe(3) // (33 - 13) / 5 - 1
-  expect(await brailleRows(32)).toBe(2)
-  expect(await brailleRows(37)).toBe(3)
-  expect(await brailleRows(38)).toBe(4)
+  expect(await brailleRows(32)).toBe(13) // 15 text + 3 x (label + 3) + (label + 4) = 32
+  expect(await brailleRows(31)).toBe(12) // 3 rows each
+  expect(await brailleRows(30)).toBe(8)
   // a cold main adds its warning row
-  await clock.advance(3_600_000)
-  expect(await brailleRows(34)).toBe(3)
-  expect(await brailleRows(33)).toBe(2)
-  void rig
+  await clock.advance(300_000)
+  expect(await brailleRows(33)).toBe(13)
+  expect(await brailleRows(32)).toBe(12)
 })
 
 test('the power row and the compaction marks count toward the fit too', async ($, on) => {
@@ -516,9 +557,223 @@ test('the power row and the compaction marks count toward the fit too', async ($
   await $.turn.complete({ ...turn, turnId: 't1' })
   await $.turn.complete({ ...turn, turnId: 't2' }) // 100k to 20k: a compaction mark
   await clock.advance(5000) // the slow pass reads the battery
-  // text rows: UP, AGT, PWR, marks, CACHE, bar, SUB, 2 tile rows, BILL = 10; Clawd 4; graphs MEM RX TX TPS TOK HIT = 6
-  const tight = await pane(42) // (42 - 14) / 6 - 1 = 3 braille rows; either row left uncounted makes it 4
+  // text rows: UP, AGT, PWR, MEM, CPU, marks, CACHE, bar, SUB, 2 tile rows, BILL = 12; Clawd 4; short RX TX TPS, tall TOK HIT
+  const tight = await pane(37) // 16 + 5 x (label + 3) = 36; either row left uncounted makes TOK and HIT 4 rows (38)
   const m = (await tight.findAll({ type: 'Text' })).filter(t => /^[\u2800-\u28ff]+$/.test(t.text)).length
   await tight.unmount()
-  expect(m / 6).toBe(3)
+  expect(m).toBe(15)
+})
+
+test('memory and CPU are readouts under the power row, with no graph of their own', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  const ui = await pane()
+  const rows = (await ui.findAll({ type: 'Text' })).map(t => t.text).filter(t => /^▌\S+ +\S|^[\u2800-\u28ff]+$/.test(t))
+  const pwr = rows.findIndex(t => t.startsWith('▌PWR'))
+  expect(rows.slice(pwr, pwr + 3)).toEqual(['▌PWR 80% discharging', '▌MEM 50% :: 0.0/0 GB', '▌CPU 42% :: load 2.42 2.40 2.26'])
+  // then RX, TX and TPS, 3 braille rows each over its caption
+  expect(rows.slice(pwr + 3).map(t => (t.startsWith('▌') ? t.slice(1, 4) : '~'))).toEqual(['~', '~', '~', 'RX ', '~', '~', '~', 'TX ', '~', '~', '~', 'TPS'])
+  await ui.unmount()
+})
+
+test('a CPU reading that takes longer than a tick is not started twice', async ($, on) => {
+  const { clock, iostat } = paneRig($, on)
+  let answer = () => {}
+  iostat.held = new Promise(resolve => (answer = resolve))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(5000)
+  expect(iostat.asked).toBe(1)
+  answer()
+  await clock.advance(2000)
+  expect(iostat.asked).toBeGreaterThan(1) // asked again once it answered
+})
+
+test('rows cut instead of wrapping while the pane narrows, so no graph doubles in height mid-resize', async ($, on) => {
+  const { clock, step, pane } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await step()
+  await clock.advance(3000)
+  const ui = await pane()
+  const wide = (await ui.findAll({ type: 'Text' })).filter(t => t.text.length === 60 && /^[\u2800-\u28ff▓░]+$/.test(t.text))
+  expect(wide.length).toBeGreaterThan(9) // three graphs, HIT and the cache bar
+  for (const t of wide) expect(String(t.props.wrap)).toMatch(/^truncate/)
+  await ui.unmount()
+})
+
+test('a narrow pane shrinks the limit bar and keeps the percentage in view', async ($, on) => {
+  const { clock } = paneRig($, on)
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { tokens: 0, window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 62.5, resetsAt: new Date(72 * 60_000).toISOString() }] },
+  }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  for (const [cols, width] of [[60, 20], [47, 20], [40, 13], [24, 4]] as const) {
+    const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: cols } as never })
+    const text = (await ui.find({ type: 'Text', text: /^▌5H/ }))!.text
+    expect(text).toMatch(/^▌5H {2}[▓░]+ 62\.5% :: resets 1h12m$/)
+    expect(/[▓░]+/.exec(text)![0]).toHaveLength(width)
+    expect(text.indexOf('%')).toBeLessThan(cols)
+    await ui.unmount()
+  }
+})
+
+test('in a short pane the graphs outlast Clawd', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(5000)
+  const drawn = async (room: number) => {
+    const ui = await pane(room)
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    await ui.unmount()
+    return { graphs: texts.filter(t => /^[\u2800-\u28ff]+$/.test(t)).length, clawd: texts.some(t => /▝▜█████▛/.test(t)) }
+  }
+  // text rows UP, AGT, PWR, MEM, CPU = 5 and three graphs of a label and a row = 6; Clawd needs 4 more
+  expect(await drawn(15)).toEqual({ graphs: 3, clawd: true })
+  expect(await drawn(14)).toEqual({ graphs: 6, clawd: false })
+  expect(await drawn(11)).toEqual({ graphs: 3, clawd: false })
+  expect(await drawn(10)).toEqual({ graphs: 0, clawd: false })
+})
+
+test('history fills a graph as wide as a full-width terminal', async ($, on) => {
+  const { clock } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(650_000)
+  const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 300 } as never })
+  const tx = (await ui.findAll({ type: 'Text', text: /^[\u2800-\u28ff]{300}$/ })).filter(t => t.props.color === '#ff00ff')
+  expect(tx[tx.length - 1]!.text).toBe('⣀'.repeat(300)) // flat at the bottom, edge to edge
+  await ui.unmount()
+})
+
+test('tiles line up whatever the label holds, and a row never outgrows the pane', async () => {
+  expect(fit('T8 implement', 13)).toBe('T8 implement ')
+  expect(fit('a very long description', 13)).toBe('a very long d')
+  expect(fit('修复登录错误', 13)).toBe('修复登录错误 ') // 6 wide characters take 12 cells
+  expect(fit('修复登录错误吧', 13)).toBe('修复登录错误 ') // a 7th would need 14
+  expect(fit('🚀 ship it', 13)).toBe('🚀 ship it   ') // 2 cells, and never half of its surrogate pair
+  expect(fit('two\nlines', 13)).toBe('two lines    ')
+  const loop = { at: 0, ttl: 300_000, ctx: 1, read: 0, write: 0, done: false }
+  const cache = { ...NOCACHE, loops: { a1: loop, a2: loop }, labels: { a1: 'one', a2: 'two' } }
+  for (const row of tiles(cache, 1000, 41).lines) expect(row.map(r => r.text).join('').length).toBeLessThanOrEqual(41)
+})
+
+test('a detail with line breaks stays on one row', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  on('agent.list', () => ({ value: [agent({ id: 'a1', description: 'x', type: 'Plan', status: 'waiting', name: 'line one\nline two' })] }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /< agent waiting :: line one line two/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane asks for a monospaced face where the surface has others', async ($, on) => {
+  const { clock } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  // the terminal always is, and a Claude Code from before the prop would refuse the whole pane over it
+  for (const [surface, mono] of [['terminal', undefined], ['desktop', true], ['vscode', true]] as const) {
+    const ui = await $.ui.mount({ plugin: 'sysmon', surface, component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+    expect((await ui.findAll({ type: 'Box' }))[0]?.props.mono).toBe(mono)
+    await ui.unmount()
+  }
+})
+
+test('/sysmon opens the pane mid-turn, on a dark ground under a light theme', async ($, on) => {
+  mock.clock(on)
+  const commands: unknown[] = []
+  const opened: Record<string, unknown>[] = []
+  let theme = 'light-daltonized'
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => (commands.push(e), { value: { command: e.name } }))
+  on('ui.open', (_$, e) => (opened.push({ ...e }), { value: { isPlaced: true as const } }))
+  on('config.list', () => ({
+    value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: theme, provider: { plugin: 'engine', tier: 'core' }, isLocked: false }] as never,
+  }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  expect(commands[0]).toMatchObject({ name: 'sysmon', immediate: true })
+  expect(opened[0]).toMatchObject({ id: 'sysmon', backgroundColor: '#101010' })
+  theme = 'dark'
+  expect(await $.command.run({ command: 'sysmon', args: '' } as never)).toMatchObject({ text: 'Sysmon online.' })
+  expect(opened[1]).toMatchObject({ id: 'sysmon' })
+  expect(opened[1]).not.toHaveProperty('backgroundColor') // a dark theme keeps its own
+})
+
+test('without the macOS tools the pane still draws everything else', async ($, on) => {
+  const clock = mock.clock(on)
+  on('process.run', () => {
+    throw new Error('ENOENT')
+  })
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'text' as const, text: 'x'.repeat(400), index: 0 } as never
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: use(0, 1_000, '5m') }
+  })
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const s = $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', messageCount: 3 })
+  for await (const _ of s);
+  await clock.advance(1000)
+  const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /TPS.*~100 tok\/s/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /CACHE.*WARM/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /RX.*0 B\/s/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /▌(MEM|CPU|PWR)/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a missed reading leaves memory as it was and is no network spike when the counters come back', async ($, on) => {
+  const clock = mock.clock(on)
+  let n = 0
+  const run = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_$, e) => {
+    if (e.argv[0] === 'vm_stat' && n > 2) throw new Error('timed out')
+    if (e.argv[0] === 'netstat' && ++n === 2) throw new Error('timed out')
+    return run(e.argv[0] === 'netstat' ? NET : e.argv[0] === 'sysctl' ? '131072' : e.argv[0] === 'vm_stat' ? VM : '')
+  })
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(4000)
+  const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
+  expect(await ui.find({ type: 'Text', text: /RX.*0 B\/s :: peak 1\.0 KB\/s/ })).toBeDefined() // the scale's floor: no traffic seen
+  expect(await ui.find({ type: 'Text', text: /MEM.*50% ::/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a clean exit removes its heartbeat', async ($, on) => {
+  const { ran } = paneRig($, on)
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('env.get', () => ({ value: '/h' }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await $.session.end({ reason: 'other', sessionId: 'me' } as never)
+  expect(ran[ran.length - 1]).toEqual(['rm', '-f', '/h/.claude/sysmon/me.json'])
+})
+
+test('after a /clear the heartbeat follows the session to its new id, and the uptime comes back', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  let id = 'old'
+  let files: Record<string, string> = {}
+  on('env.get', () => ({ value: '/h' }))
+  on('session.id', () => ({ value: id }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('fs.write', (_$, e) => ((files[e.path] = e.text), { value: undefined }))
+  let startedAt = 1_000
+  on('session.usage', () => ({ value: { startedAt, rateLimits: [], context: { tokens: 0, window: 200_000 } } }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(66_000)
+  expect(Object.keys(files)).toEqual(['/h/.claude/sysmon/old.json'])
+  // what a /clear does: the session ends under its old id, goes on under another, and starts its figures over
+  await $.session.end({ reason: 'clear', sessionId: 'old' } as never)
+  id = 'new'
+  startedAt = 66_000
+  files = {}
+  await clock.advance(120_000) // 2 minutes into the new session, 3 since the old one started
+  expect(Object.keys(files)).toEqual(['/h/.claude/sysmon/new.json'])
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /UP.*2m/ })).toBeDefined()
+  await ui.unmount()
 })
