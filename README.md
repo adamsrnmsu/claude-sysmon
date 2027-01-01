@@ -85,3 +85,8 @@ memory 90%, context 85%, a rate limit 90%, battery 15% while discharging, or thr
   but not toward agents; a crashed session leaves a heartbeat file behind.
 - Organization-managed installs skip the `classic.Notification` hook, so the
   permission-prompt line stays empty there.
+
+## License
+
+sysmon is free software under the
+[GNU General Public License, version 3](https://github.com/adamsrnmsu/claude-sysmon/blob/main/LICENSE).
