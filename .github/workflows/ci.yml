@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # a release runs these checks first
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    name: Plugin on Claude Code (${{ matrix.claude }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        claude: [minimum, latest] # the oldest version that plugin.json allows, and the newest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Claude Code
+        env:
+          WANTED: ${{ matrix.claude }}
+        run: |
+          if [ "$WANTED" = minimum ]; then WANTED=$(node tools/metadata.mjs --minimum); fi
+          npm install --global "@anthropic-ai/claude-code@$WANTED"
+          claude --version
+      # None of these needs a sign-in
+      - name: Validate the plugin and the marketplace
+        run: claude plugin validate --strict .
+      - name: Check against the plugin directory's rules
+        run: claude plugin validate --profile directory .
+      - name: Test
+        run: claude plugin test .
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/package-lock.json
+      - run: npm ci --prefix tools
+      - name: Plugin, marketplace, changelog and README agree
+        if: ${{ !cancelled() }}
+        run: npm run metadata --prefix tools
+      - name: Code
+        if: ${{ !cancelled() }}
+        run: npm run code --prefix tools
+      - name: Markdown
+        if: ${{ !cancelled() }}
+        run: npm run markdown --prefix tools
+      - name: Workflows
+        if: ${{ !cancelled() }}
+        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667

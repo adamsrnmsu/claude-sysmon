@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": ["**/*.ts", "**/*.tsx", "**/*.mjs", "**/*.json", "!**/node_modules", "!**/package-lock.json", "!**/_site", "!**/.claude-plugin/types"]
+  },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "complexity": { "noCommaOperator": "off" },
+      "correctness": { "noUnusedFunctionParameters": "off" },
+      "style": { "noNonNullAssertion": "off" },
+      "suspicious": { "noAssignInExpressions": "off" }
+    }
+  }
+}

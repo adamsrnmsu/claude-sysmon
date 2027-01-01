@@ -1,0 +1,35 @@
+name: Release
+
+# `claude plugin tag --push` makes the tag
+on:
+  push:
+    tags: ['sysmon--v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # for the previous tag
+          persist-credentials: false
+      # The notes are this version's changelog, then GitHub's own list of the pull requests since the last tag
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          node tools/metadata.mjs --notes "$TAG" > "$RUNNER_TEMP/notes.md"
+          previous=$(git describe --tags --abbrev=0 --match 'sysmon--v*' "$TAG^" 2>/dev/null || true)
+          gh release create "$TAG" --verify-tag --title "sysmon ${TAG#sysmon--v}" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes ${previous:+--notes-start-tag "$previous"}

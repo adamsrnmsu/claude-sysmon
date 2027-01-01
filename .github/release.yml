@@ -1,0 +1,9 @@
+# How GitHub groups the pull requests in the release notes that it generates
+changelog:
+  categories:
+    - title: Pull requests
+      labels: ['*']
+      exclude:
+        labels: [dependencies]
+    - title: Dependencies
+      labels: [dependencies]
