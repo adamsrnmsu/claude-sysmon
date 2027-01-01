@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sysmon for Claude Code</title>
+  <meta name="description" content="{{description}}">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23101010'/%3E%3Cpath d='M2 9h3l2-5 3 9 2-4h2' fill='none' stroke='%2300ff41' stroke-width='1.5'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: dark;
+      --ground: #0a0d0b; --raised: #141915; --line: #2a332c; --text: #cfd8d0; --quiet: #93a096; --green: #00ff41; --cyan: #5fe3e3;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 4rem; }
+    body { margin: 0; background: var(--ground); color: var(--text); font: 1rem/1.65 system-ui, sans-serif; overflow-wrap: break-word; }
+    header { position: sticky; top: 0; background: var(--ground); border-bottom: 1px solid var(--line); }
+    nav { display: flex; gap: 1.25rem; overflow-x: auto; max-width: 48rem; margin: auto; padding: .8rem 1.25rem; font: .875rem var(--mono); white-space: nowrap; }
+    nav a { color: var(--quiet); text-decoration: none; }
+    nav a:hover { color: var(--green); }
+    nav a:last-child { margin-left: auto; color: var(--cyan); }
+    main, footer { max-width: 48rem; margin: auto; padding: 1rem 1.25rem; }
+    h1, h2, h3 { font-family: var(--mono); line-height: 1.25; color: var(--green); }
+    h1 { font-size: 2.25rem; margin: 1.5rem 0 .5rem; }
+    h2 { font-size: 1.4rem; margin: 3.5rem 0 1rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+    h3 { font-size: 1.05rem; margin: 2.25rem 0 .75rem; }
+    a { color: var(--cyan); }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+    img { display: block; max-width: 100%; height: auto; margin: 1.5rem auto; }
+    li { margin: .4rem 0; }
+    strong { color: #fff; }
+    code { font: .875em var(--mono); background: var(--raised); padding: .1em .35em; border-radius: 4px; }
+    pre { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: .9rem 1rem; overflow-x: auto; }
+    pre code { background: none; padding: 0; }
+    .wide { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; vertical-align: top; padding: .5rem 1rem .5rem 0; border-bottom: 1px solid var(--line); }
+    footer { margin-top: 3rem; border-top: 1px solid var(--line); color: var(--quiet); font-size: .875rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav aria-label="Sections">
+      {{nav}}
+      <a href="{{repository}}">GitHub</a>
+    </nav>
+  </header>
+  <main>
+{{body}}
+  </main>
+  <footer>sysmon {{version}}. The pane's own code drew these screenshots from sample data.</footer>
+</body>
+</html>
