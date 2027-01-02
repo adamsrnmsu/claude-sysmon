@@ -5,7 +5,7 @@ Each version of sysmon, newest first. Installed copies update with
 
 ## 0.6.0 - 2026-12-31
 
-This version needs Claude Code 2.1.331 or later.
+This version needs Claude Code 2.1.333 or later.
 
 ### Added
 
@@ -27,12 +27,18 @@ This version needs Claude Code 2.1.331 or later.
 
 - Graph rows no longer wrap while the pane gets narrower.
 - A narrow pane shortens the rate-limit bar and keeps its percentage.
-- Wide characters and line breaks in agent names and messages no longer break the layout.
+- Agent names and messages in any script, with emoji or with line breaks, no longer break the layout.
 - After `/clear`, the uptime, cost and limits come back, and other sessions still see this one.
 - A control character in an agent name or message no longer blanks the pane.
 - MEM counts app, wired and compressed memory. It missed the memory of idle apps and counted some file caches.
 - The pane no longer looks up host names every second, which could stall it while the network was down.
 - With several sessions open, checking which ones still run takes far less CPU.
+- A permission prompt leaves the pane when you answer it, not when the turn ends.
+- An agent that waits for its own subagent or background command no longer shows as waiting for you.
+- `/clear` no longer repeats the alarm for a reading that was already red.
+- BILL counts a subagent's cache rebuild after any pause, not only within 30 minutes.
+- A command that stalls no longer causes a false network peak or holds up the rest of the pane.
+- A failed battery or session check no longer hides its rows or repeats an alarm.
 - The pane works when a macOS tool is missing, and a missed network reading no longer causes a spike.
 
 ## 0.5.3 - 2026-12-07

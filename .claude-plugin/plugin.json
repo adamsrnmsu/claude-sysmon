@@ -18,7 +18,7 @@
     "macos"
   ],
   "engines": {
-    "claude-code": ">=2.1.331"
+    "claude-code": ">=2.1.333"
   },
   "network": {
     "hosts": []

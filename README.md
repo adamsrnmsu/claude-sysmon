@@ -10,7 +10,7 @@ line for agents that are waiting on you.
 ## Install
 
 sysmon is a [mod](https://code.claude.com/docs/en/plugins/mods/overview), a plugin that
-runs inside Claude Code. It needs macOS and Claude Code 2.1.331 or later.
+runs inside Claude Code. It needs macOS and Claude Code 2.1.333 or later.
 
 At the prompt of a Claude Code terminal session:
 
@@ -72,7 +72,8 @@ Each graph's label sits under it as a caption, and the newest sample is at the r
 - **SUB**: a tile per subagent (workflow agents included) with its cache fuse, usually 5
   minutes. A running agent's fuse burns while it waits on a tool: `◐ LOW` under a minute,
   `✗ BURN` once it ran out, which means its next request rebuilds the cache. Finished agents
-  cool to a blue `○ COLD`, which costs nothing, and leave 10 minutes later.
+  cool to a blue `○ COLD`, which costs nothing, and leave 10 minutes later. Any other tile
+  leaves after 30 minutes without a request.
 - **BILL**: requests that came more than 5 minutes after the last one and found the cache
   gone, for main and for agents, with the tokens they wrote again.
 
@@ -82,7 +83,8 @@ Each graph's label sits under it as a caption, and the newest sample is at the r
 
 A reading past its red line turns red and raises one notification as it crosses: memory
 90%, context 85%, a rate limit 90%, battery 15% while discharging, or throttling below a
-full charge. A busy CPU raises none.
+full charge. A busy CPU raises none. The next notification comes only after the reading
+recovers and crosses again.
 
 ### Clawd
 
@@ -90,7 +92,7 @@ Clawd stands at the bottom of the pane and blinks. While something waits on you,
 so, in at most two lines:
 
 - background jobs that are blocked or failed
-- subagents that are waiting or failed, in any session on the machine
+- subagents that failed or wait for your approval, in any session on the machine
 - sessions sitting on a permission or input prompt
 
 Otherwise Clawd does a trick every so often: a nap, a flower from behind the back, or a top
@@ -128,7 +130,8 @@ RX, TX and TPS keep the last 600 readings, about 10 minutes.
   at zero. The rest does not depend on macOS, but is untested there.
 - The cost is Claude Code's own estimate, not your bill.
 - Network speed is summed across every non-loopback interface, VPN tunnels included.
-- A reading that fails is skipped silently.
+- A reading that fails is skipped silently. The battery row and the other sessions keep their
+  last reading for 20 seconds.
 - The job lines read Claude Code's own `~/.claude/jobs/*/state.json` files, which are not a
   documented interface. A Claude Code update can silently empty them.
 - Cross-session counts come from Claude Code's `~/.claude/sessions/*.json` registry (also

@@ -383,13 +383,23 @@ test('counts a rebuild only after a pause of more than 5 minutes whose read coll
   expect(s.cache).toMatchObject({ agentMisses: 1, agentRewritten: 51_000, misses: 1 })
   expect(s.cache.hits).toHaveLength(4) // agents stay off main's hit graph
   expect(cacheStep(BASE, undefined, T0, { ...use(0, 0), input_tokens: 0 }).cache.hits).toEqual([0]) // an empty prompt reads as 0%
-  // an agent not heard from for half an hour leaves; main and recent agents stay
-  s = cacheStep(s, 'a2', T0 + 6 * 60_000 + 30 * 60_000 - 1, use(0, 1, '5m'))
-  expect(Object.keys(s.cache.loops).sort()).toEqual(['a1', 'a2', 'main'])
-  s = cacheStep(s, 'a2', T0 + 6 * 60_000 + 30 * 60_000, use(0, 1, '5m'))
-  expect(Object.keys(s.cache.loops).sort()).toEqual(['a2', 'main'])
-  s = cacheStep(s, 'a2', T0 + 9 * 3_600_000, use(0, 1, '5m'))
-  expect(Object.keys(s.cache.loops).sort()).toEqual(['a2', 'main'])
+})
+
+test('an agent back after more than half an hour still counts as a rebuild, whatever ran in between', async () => {
+  let s = cacheStep(BASE, 'a1', T0, use(0, 120_000, '5m'))
+  const back = T0 + 32 * 60_000
+  s = cacheStep(s, undefined, back - 1000, use(0, 1_000, '1h')) // main asks something while a1 is quiet
+  s = cacheStep(s, 'a2', back - 1000, use(0, 1_000, '5m'))
+  // its tile is gone by then, so a dead agent does not burn on in the pane forever
+  expect(tiles(s.cache, T0 + 30 * 60_000 - 1, 60).total).toBe(2)
+  expect(tiles(s.cache, T0 + 30 * 60_000, 60).total).toBe(1)
+  s = cacheStep(s, 'a1', back, use(0, 121_000, '5m'), s.cache.loops.a1!.at)
+  expect(s.cache).toMatchObject({ agentMisses: 1, agentRewritten: 121_000 })
+  // the record holds the 200 agents heard from last, and main however old it is
+  for (let i = 0; i < 250; i++) s = cacheStep(s, `b${i}`, back + 1 + i, use(0, 1, '5m'))
+  const kept = Object.keys(s.cache.loops)
+  expect(kept).toHaveLength(201)
+  expect([kept.includes('main'), kept.includes('a1'), kept.includes('b49'), kept.includes('b50'), kept.includes('b249')]).toEqual([true, false, false, true, true])
 })
 
 test('fuses: running agents burn while they wait, finished ones cool, main warns when cold', async () => {
@@ -441,11 +451,12 @@ type Body = Extract<Parameters<typeof test>[1], (...a: never[]) => unknown>
 const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
   const clock = mock.clock(on)
   const out = (argv: readonly string[]) => argv[0] === 'sysctl' ? '131072' : argv[0] === 'vm_stat' ? VM
-    : argv[0] === 'iostat' ? IOSTAT : argv[0] === 'pmset' ? (argv[2] === 'batt' ? power.batt : '\tCPU_Speed_Limit \t= 100')
+    : argv[0] === 'iostat' ? IOSTAT : argv[0] === 'pmset' ? (argv[2] === 'batt' ? power.batt : power.therm)
     : argv[0] === 'netstat' ? NET.replace(' 4000 ', ` ${4000 + net.bytes} `) : ''
   const ran: (readonly string[])[] = []
-  const power = { batt: '\t80%; discharging; 3:00 remaining' }
-  const net = { bytes: 0, perRead: 0, isDown: false } // received so far, more each second, and whether netstat fails
+  const power = { batt: '\t80%; discharging; 3:00 remaining', therm: '\tCPU_Speed_Limit \t= 100' }
+  // received so far, more at each read, whether netstat fails, and what it waits for
+  const net = { bytes: 0, perRead: 0, isDown: false, held: undefined as Promise<void> | undefined }
   const iostat = { asked: 0, held: undefined as Promise<void> | undefined }
   on('process.run', async (_$, e) => {
     ran.push(e.argv)
@@ -455,6 +466,7 @@ const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
     }
     if (e.argv[0] === 'netstat') {
       net.bytes += net.perRead
+      await net.held
       if (net.isDown) throw new Error('timed out')
     }
     return { value: { exitCode: 0, stdout: out(e.argv), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -669,6 +681,16 @@ test('tiles line up whatever the label holds, and a row never outgrows the pane'
   expect(fit('修复登录错误吧', 13)).toBe('修复登录错误 ') // a 7th would need 14
   expect(fit('🚀 ship it', 13)).toBe('🚀 ship it   ') // 2 cells, and never half of its surrogate pair
   expect(fit('two\nlines', 13)).toBe('two lines    ')
+  // what a person sees as one character is measured, and cut, as one: [text, its cells]
+  for (const [text, cells] of [
+    ['แก้ไขบั๊ก', 6], ['हिन्दी', 5], ['تَمَّ', 2], ['e\u0301te\u0301', 3], ['\u1112\u1161\u11ab', 2], // marks and joined letters
+    ['🇯🇵', 2], ['👍🏽', 2], ['👨‍👩‍👧', 2], ['🏴󠁧󠁢󠁥󠁮󠁧󠁿', 2], ['❤️', 2], ['1️⃣', 2], ['❤', 1], ['𠮷野', 4],
+    ['\u0645\u06cc\u200c\u0631\u0648\u0645', 5], ['a\u20dd', 1], // a joiner between letters, an enclosing circle
+  ] as const) {
+    expect([text, fit(text, 13)]).toEqual([text, text + ' '.repeat(13 - cells)])
+    expect([text, fit(`${'x'.repeat(13 - cells)}${text}x`, 13)]).toEqual([text, 'x'.repeat(13 - cells) + text])
+  }
+  expect(fit('ab🇯🇵', 3)).toBe('ab ') // never half a flag
   const loop = { at: 0, ttl: 300_000, ctx: 1, read: 0, write: 0, done: false }
   const cache = { ...NOCACHE, loops: { a1: loop, a2: loop }, labels: { a1: 'one', a2: 'two' } }
   for (const row of tiles(cache, 1000, 41).lines) expect(row.map(r => r.text).join('').length).toBeLessThanOrEqual(41)
@@ -851,4 +873,137 @@ test('a Mac without a battery is not asked about its thermal state', async ($, o
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await clock.advance(6000)
   expect(ran.filter(argv => argv[0] === 'pmset').map(argv => argv[2])).toEqual(['batt', 'batt'])
+})
+
+test('an answered permission prompt leaves the pane at once, not when the turn ends', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  const written: Record<string, string> = {}
+  on('env.get', () => ({ value: '/h' }))
+  on('session.id', () => ({ value: 'me' }))
+  on('fs.write', (_$, e) => ((written[e.path] = e.text), { value: undefined }))
+  on('classic.Notification', () => ({}))
+  on('session.state', (_$, e) => ({ status: e.status }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await pane()
+  const asks = () => ui.find({ type: 'Text', text: /< this session :: Claude needs your permission/ })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await $.classic.Notification({ notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' } as never)
+  expect(await asks()).toBeDefined()
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' }) // still waiting, on something else
+  expect(await asks()).toBeDefined()
+  await $.session.state({ status: 'busy' }) // approved: the turn goes on
+  expect(await asks()).toBeUndefined()
+  await clock.advance(5000)
+  expect(JSON.parse(written['/h/.claude/sysmon/me.json']!).prompt).toBe('') // so the other sessions drop it too
+  await ui.unmount()
+})
+
+test('an agent held by its own work is not reported as waiting on the person', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  const a = (id: string, status: AgentInfo['status'], more: Partial<AgentInfo> = {}) => agent({ id, description: id, type: 'Plan', status, ...more })
+  let agents = [
+    a('grandparent', 'waiting'), a('parent', 'waiting', { parentId: 'grandparent' }), a('child', 'running', { parentId: 'parent' }),
+    a('starter', 'waiting'), a('starting', 'pending', { parentId: 'starter' }),
+    a('shell-owner', 'waiting', { taskStatus: 'completed' }), // its turn ended; a background command holds it
+  ]
+  on('agent.list', () => ({ value: agents }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /agent waiting/ })).toBeUndefined()
+  // a plan to approve is for the person: named once, by the agent that asks, not by the ones above it
+  agents = [a('lead', 'waiting'), a('planner', 'waiting', { parentId: 'lead' }), a('done', 'completed', { parentId: 'planner' })]
+  await clock.advance(5000)
+  expect(await ui.find({ type: 'Text', text: /< agent waiting :: planner/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /agent waiting :: lead/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a red reading that goes missing and comes back, as after a /clear, notifies once', async ($, on) => {
+  const { clock, power } = paneRig($, on)
+  const notes: string[] = []
+  on('ui.notify', (_$, e) => (notes.push(e.text), { value: { isSent: true as const, channel: 'terminal_bell' } }))
+  let limits: unknown[] = [{ kind: 'five_hour', percentUsed: 94 }]
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: limits, context: { tokens: 0, window: 200_000 } } }) as never)
+  power.batt = '\t12%; discharging; 0:40 remaining'
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect(notes.sort()).toEqual(['5H in the red', 'PWR in the red'])
+  limits = []
+  power.batt = "Now drawing from 'AC Power'\n"
+  await clock.advance(5000)
+  limits = [{ kind: 'five_hour', percentUsed: 95 }]
+  power.batt = '\t11%; discharging; 0:35 remaining'
+  await clock.advance(5000)
+  expect(notes).toHaveLength(2)
+  // a real recovery arms it again
+  limits = [{ kind: 'five_hour', percentUsed: 3 }]
+  await clock.advance(5000)
+  limits = [{ kind: 'five_hour', percentUsed: 91 }]
+  await clock.advance(5000)
+  expect(notes).toEqual(['5H in the red', 'PWR in the red', '5H in the red'])
+})
+
+test('a netstat that stalls draws no false peak, and the rest of the pane goes on', async ($, on) => {
+  const { clock, pane, step, net, ran } = paneRig($, on)
+  const second = async () => {
+    net.bytes += 2048 // steady traffic, whether or not anyone reads the counter
+    await clock.advance(1000)
+  }
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 3; i++) await second()
+  await step()
+  let answer = () => {}
+  net.held = new Promise(resolve => (answer = resolve))
+  const before = ran.filter(argv => argv[0] === 'netstat').length
+  for (let i = 0; i < 4; i++) await second()
+  expect(ran.filter(argv => argv[0] === 'netstat').length).toBe(before + 1) // and no pile of them
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /CACHE.*59:56 left/ })).toBeDefined()
+  net.held = undefined
+  answer()
+  await clock.advance(0) // it reads the counter now, before the next second's traffic
+  for (let i = 0; i < 2; i++) await second()
+  expect(await ui.find({ type: 'Text', text: /RX.*2\.0 KB\/s :: peak 2\.0 KB\/s/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a failed battery or session reading keeps the last one for 20 seconds', async ($, on) => {
+  const { clock, pane, power } = paneRig($, on)
+  const notes: string[] = []
+  on('ui.notify', (_$, e) => (notes.push(e.text), { value: { isSent: true as const, channel: 'terminal_bell' } }))
+  on('env.get', () => ({ value: '/h' }))
+  on('session.id', () => ({ value: 'me' }))
+  on('fs.write', () => ({ value: undefined }))
+  let isListable = true
+  on('fs.list', (_$, e) => {
+    if (!isListable) throw new Error('EMFILE')
+    return { value: e.path?.endsWith('sessions') ? [{ name: '2.json', kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false }] : [] }
+  })
+  on('fs.read', (_$, e) => ({
+    value: JSON.stringify(e.path.endsWith('2.json') ? { pid: 2, sessionId: 'aaa', name: 'bennu', status: 'busy' } : { at: 0, running: 2, attn: ['agent waiting :: planner'], prompt: '' }),
+  }))
+  power.batt = '\t12%; discharging; 0:40 remaining'
+  power.therm = '\tCPU_Speed_Limit \t= 60'
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await pane()
+  const rows = async () => [
+    !!(await ui.find({ type: 'Text', text: /PWR.*12% discharging :: THROTTLED/ })),
+    !!(await ui.find({ type: 'Text', text: /AGT.*2 running :: 1 sessions, 1 busy/ })),
+    !!(await ui.find({ type: 'Text', text: /< agent waiting :: planner @ bennu/ })),
+  ]
+  expect(await rows()).toEqual([true, true, true])
+  power.therm = '' // pmset answers about the battery and not about the heat
+  await clock.advance(5000)
+  expect(await rows()).toEqual([true, true, true])
+  power.batt = ''
+  isListable = false
+  await clock.advance(20_000)
+  expect(await rows()).toEqual([true, true, true])
+  await clock.advance(5000) // after that they are too old to show
+  expect(await rows()).toEqual([false, false, false])
+  expect(notes).toEqual(['PWR in the red'])
+  await ui.unmount()
 })
