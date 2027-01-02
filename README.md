@@ -109,7 +109,7 @@ On holidays, Clawd dresses up, and the top hat's turn goes to an act for the day
 | Name | When | Costume |
 | :- | :- | :- |
 | `newyear` | December 31 and January 1 | Party hat |
-| `valentines` | February 14 | Heart-shaped glasses |
+| `valentines` | February 14 | A heart on the head, and a blush |
 | `birthday` | February 24, when Claude Code first came out | A cake with a candle |
 | `piday` | March 14 | The letter π |
 | `stpatricks` | March 15 to 17 | Leprechaun hat |

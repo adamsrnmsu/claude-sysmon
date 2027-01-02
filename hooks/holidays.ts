@@ -109,8 +109,8 @@ const menorah = (night: number) => {
 const COSTUMES: Record<Exclude<Holiday, 'hanukkah'>, Costume> = {
   // A striped party hat
   newyear: costume(['        YY', '       MMMM', '      CCCCCC', '    MMMMMMMMMM']),
-  // Heart-shaped glasses
-  valentines: costume(['', '', '', '', '   RR RR  RR RR', '   RRRRR  RRRRR', '    RRR    RRR', '     R      R']),
+  // A shiny heart on the head, and a blush
+  valentines: costume(['      RR  RR', '     RKRRRRRR', '      RRRRRR', '        RR', '', '', '      KK  KK']),
   // A cake with a candle
   birthday: costume(['        YY', '        WW', '      KKKKKK', '    WWWWWWWWWW']),
   // The letter itself
