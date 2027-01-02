@@ -6,7 +6,7 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 const KB = 1024
 const MB = 1024 * KB
-const NOW = 7_500_000 * 240_000 // a multiple of 4 minutes, since Clawd's tricks run off the clock
+const NOW = 7_500_002 * 240_000 // a multiple of 4 minutes, since what Clawd does runs off the clock
 
 const last = xs => xs[xs.length - 1]
 
@@ -74,7 +74,7 @@ const agent = (now, ago, ctx, done = false) => ({ at: now - ago, ttl: 5 * MIN, c
 const scene = (cols, rows, now, rest) => ({ cols, rows, sample: sample(now, rest) })
 
 const pane = () => {
-  const now = NOW + 40_000 // when Clawd wears the top hat
+  const now = NOW + 35_000 // when Clawd wears the sunglasses
   const tokens = context(5, 104, 24_000, 158_000)
   const loop = main(now, tokens, 9 * MIN, 1_240)
   return scene(64, 0, now, { tokens, cache: { loops: { main: loop }, hits: hits(3, 118, loop) } })
@@ -99,7 +99,7 @@ const agents = () => {
 }
 
 const alarm = () => {
-  const now = NOW + 31_000
+  const now = NOW + 46_750 // when Clawd dances
   const tokens = context(5, 54, 24_000, 158_000)
   const loop = main(now, tokens, 72 * MIN, 1_870)
   return scene(64, 0, now, {

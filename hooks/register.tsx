@@ -2,25 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, TurnUsage } from 'claude-code'
 
 import type { Beat, Cache, Cpu, Limit, Loop, Power, Samples } from '../types'
+import { clawd, clawdHeight, clawdRows, FPS, type Show } from './clawd'
+import { AMBER, BLUE, CYAN, DIM, GREEN, MAGENTA, ORANGE, RED } from './colors'
+import { HOLIDAYS, type Holiday, holidayOf } from './holidays'
 
 const PANE = 'sysmon'
 const KEEP = 600 // samples a graph keeps: two a column, so enough to fill 300 columns
 const ROWS = 4 // most text rows per graph; each braille cell is 4 dots tall
 const SHORT = 0.85 // how tall RX, TX and TPS are drawn next to the other graphs, before rounding to whole rows
 const PAPER = '#101010' // the pane's own ground where the theme may be light, since neon on white is unreadable
-const GREEN = '#00ff41'
-const RED = '#ff0033'
-const ORANGE = '#ff8800'
-const BLUE = '#4da6ff'
-const CLAY = '#d97757'
-const PINK = '#ff79c6'
-const HAT = '#b0b0ff'
-const WOOD = '#a0522d'
-const LEAF = '#7ccf5a'
-const CYAN = '#00ffff'
-const MAGENTA = '#ff00ff'
-const AMBER = '#ffd000'
-const DIM = '#8a8a8a'
 const MAIN = 'main'
 const FIVE = 5 * 60_000
 const HOUR = 60 * 60_000
@@ -37,6 +27,8 @@ const EMPTY: Samples = {
 }
 // Change the tag when a field of Samples changes: what an earlier version stored outlives a reload
 const samples = atom({ plugin: 'sysmon', key: 'samples' } as const, EMPTY, { shape: 'samples-1' })
+// When Clawd was last redrawn on its own, between the seconds (ms)
+const clawdAt = atom({ plugin: 'sysmon', key: 'clawd' } as const, 0)
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5H ', seven_day: '7D ', spend_limit: '$$ ' }
 // The engine's notification types that mean the session sits waiting on the person
 const WAITING = new Set(['permission_prompt', 'idle_prompt', 'elicitation_dialog'])
@@ -383,96 +375,19 @@ export const peers = async ($: EngineInterface, home: string, me: string, now: n
   return { sessions: live.length, busy: live.filter(s => s.status === 'busy').length, running, attn }
 }
 
-// Clawd, Claude Code's mascot: a row for a hat or a raised flower, then three of Clawd
-const CLAWD = {
-  idle: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   '],
-  blink: ['          ', ' ▐█████▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   '],
-  reach: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛  ', '  ▘▘ ▝▝   '],
-  flower: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘✿', '  ▘▘ ▝▝   '],
-  bloom: ['        ✿ ', ' ▐▛███▜▌▐ ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   '],
-  hat: ['  ▄███▄   ', ' ▐▛███▜▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   '],
-  tip: ['   ▄███▄  ', ' ▐▛███▜▌▝ ', '▝▜█████▛  ', '  ▘▘ ▝▝   '],
-  // Trips: in a canoe, the paddle one side then the other; a hop, all of Clawd a row up
-  canoe: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘/', '▝▀▀▀▀▀▀▀▀▘'],
-  stroke: ['          ', ' ▐▛███▜▌  ', '▝▜█████▛▘\\', '▝▀▀▀▀▀▀▀▀▘'],
-  hop: [' ▐▛███▜▌  ', '▝▜█████▛▘ ', '  ▘▘ ▝▝   ', '          '],
-}
-// Clawd's dino friend, facing left toward Clawd, the same 4-row box with headroom on top; STEP is its other stride
-const DINO = ['        ', '▀█▄     ', ' ▐████▄▖', '  ▘▘ ▘▘ ']
-const STEP = '  ▝▘ ▝▘ '
-const MEET = 14 // the dino's column beside Clawd; the spark of the high five sits 2 left of it
-const TRIP = 120 // ponytail: a trip every 2 minutes at a fixed time; randomize if it feels too regular
-const SPEED = 3 // columns a second
-
-// A sprite's 4 rows moved down y rows (up when y is negative), what leaves the box cut off
-export const shift = (rows: string[], y: number) =>
-  Array.from({ length: 4 }, (_, i) => rows[i - y] ?? ' '.repeat(rows[0]!.length))
-
-type Dino = { x: number; y: number; step: boolean }
-// What Clawd does this second: a trick now and then and a blink between, or just blinks
-// while it relays what waits on the person. Once a TRIP it crosses the bottom from its spot
-// (x, columns right of it) until it leaves the pane's right edge, by canoe or hopping;
-// or, every third trip, the dino visits. No room means no trip. Pure in s.now, so the
-// pane's own once-a-second redraw animates it.
-export const clawd = (s: Samples, waiting: boolean, cols: number): { pose: keyof typeof CLAWD; say: string; x: number; dino?: Dino } => {
-  const t = Math.floor(s.now / 1000)
-  const blink = { pose: t % 15 === 0 ? 'blink' : 'idle', say: '', x: 0 } as const
-  if (waiting) return blink
-  if (last(s.tps) > 0) return { pose: 'idle', say: '...', x: 0 }
-  const k = (t % TRIP) - TRIP / 2 // seconds into this cycle's trip, which starts halfway through
-  const x = k * SPEED
-  const mode = Math.floor(t / TRIP) % 3
-  if (k >= 0 && mode === 2 && cols >= 24) {
-    // The dino walks in from the right edge to Clawd, they jump for a high five, land, and it sinks away
-    const n = k - Math.ceil((cols - MEET) / SPEED) // seconds since it reached Clawd
-    if (n < 0) return { pose: 'idle', say: '', x: 0, dino: { x: cols - x, y: 0, step: k % 2 === 1 } }
-    if (n < 4) return { pose: n ? 'idle' : 'hop', say: '', x: 0, dino: { x: MEET, y: n - 1, step: false } }
-  }
-  if (k >= 0 && mode < 2 && x < cols - 2) {
-    return mode === 0
-      ? { pose: k % 2 ? 'stroke' : 'canoe', say: '', x }
-      : { pose: k % 2 ? 'hop' : 'idle', say: '', x }
-  }
-  const beat = t % 20 // ponytail: tricks on a fixed 20s cycle; randomize if it feels too regular
-  if (beat >= 4) return blink
-  switch (Math.floor(t / 20) % 4) {
-    case 0: return { pose: 'blink', say: beat % 2 ? 'zZ' : 'z', x: 0 }
-    case 1: return { pose: (['reach', 'flower', 'bloom', 'bloom'] as const)[beat]!, say: beat > 1 ? 'ta-da' : '', x: 0 }
-    case 2: return { pose: t % 2 ? 'tip' : 'hat', say: t % 2 ? 'fancy' : '', x: 0 }
-    default: return { pose: 'idle', say: '?', x: 0 }
-  }
-}
-
-// Clawd's rows as colored runs, `cols` the pane's width; the attention lines (at most two) are what it says.
-// A canoe is wood with a wake of water behind it. A visiting dino is drawn from its column on, with the
-// high five's spark in front of it.
-export const clawdRows = (s: Samples, attn: string[], cols: number) => {
-  const { pose, say, x, dino } = clawd(s, attn.length > 0, cols)
-  const hatted = pose === 'hat' || pose === 'tip'
-  const boat = pose === 'canoe' || pose === 'stroke'
-  const said = ['', ...(attn.length ? attn.map(line => `< ${line}`) : [say]), '', '']
-  const lead = ' '.repeat(2 + x)
-  return CLAWD[pose].map((line, i) => {
-    const wake = boat && i === 3 && x ? `${lead.slice(0, -3)}~~ ` : lead
-    const row = `${wake}${line} ${said[i]}`.padEnd(18)
-    const cut = dino && dino.x - 2 // the dino's spark column: Clawd's row stops there
-    const runs = (cut ? row.padEnd(cut).slice(0, cut) : row).split(boat ? /(~+|[/\\])/ : /(✿)/).filter(Boolean).map(text => ({
-      text,
-      color: text === '✿' ? PINK : boat && text.startsWith('~') ? BLUE
-        : boat && (i === 3 || text === '/' || text === '\\') ? WOOD : hatted && i === 0 ? HAT : CLAY,
-    }))
-    if (!dino) return runs
-    const d = shift([...DINO.slice(0, 3), dino.step ? STEP : DINO[3]!], dino.y)
-    return [...runs, { text: i === 0 && dino.y < 0 ? '✶' : ' ', color: AMBER }, { text: ` ${d[i]}`, color: LEAF }]
-  })
-}
-
 let hot = new Set<string>()
+let latest = EMPTY // the samples as last written
+let isStill = false // the person asked for reduced motion
+let tryOn: Holiday | undefined // the costume that the person asked to see
+let stage: { cols: number; isWaiting: boolean; at: number } | undefined // where Clawd was last drawn, in a terminal
+
+const showAt = (at: number): Show => ({ at, isStill, holiday: tryOn ?? holidayOf(at) })
 
 // Every write goes through here, so a reading that crosses its red line notifies once, whatever wrote it
 const put = async ($: EngineInterface, fn: (s: Samples) => Samples): Promise<Samples> => {
   let next = EMPTY
   await update($, samples, s => (next = fn(s)))
+  latest = next
   const now = alarms(next)
   const fresh = now.filter(k => !hot.has(k))
   hot = new Set([...now, ...[...hot].filter(k => !isKnown(next, k))])
@@ -499,7 +414,7 @@ export const register: Register = on => {
   const beat = (sessionId: string) => `${home}/.claude/sysmon/${sessionId}.json`
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'sysmon', description: 'Open the live system, network and token graphs', immediate: true })
+    await $.command.register({ name: 'sysmon', description: 'Open the live system, network and token graphs', argumentHint: '[holiday]', immediate: true })
     title = `>_ SYSMON :: ${(await output($, ['hostname', '-s'])).split('\n')[0]!.trim() || 'localhost'}`
     void openPane($, title).catch(() => undefined)
     home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
@@ -571,6 +486,7 @@ export const register: Register = on => {
       const now = await $.clock.now()
       const me = await $.session.id().catch(() => '') // a /clear moves the session to another id
       await account()
+      isStill = (await $.config.list().catch(() => [])).find(row => row.key === 'reduceMotion')?.value === true
       const [power, agents, jobs, found] = await Promise.all([
         readPower(),
         $.agent.list().catch((): AgentInfo[] => []),
@@ -593,6 +509,17 @@ export const register: Register = on => {
       const out: Beat = { at: now, running, attn: mine, prompt: s.prompt }
       if (home && me) void $.fs.write(beat(me), JSON.stringify(out)).catch(() => undefined)
     }
+    // Clawd moves faster than the pane's second: redrawn when its next frame differs, while somebody can see it
+    let shown = ''
+    const animate = single(async () => {
+      const at = await $.clock.now()
+      if (!stage || at - stage.at > 2000) return
+      const look = JSON.stringify(clawd(latest, stage.isWaiting, stage.cols, showAt(at)))
+      if (look === shown) return
+      shown = look
+      await update($, clawdAt, () => at)
+    })
+    $.clock.every(1000 / FPS, () => void animate().catch(() => undefined))
     let tick = 0
     $.clock.every(1000, () => {
       // ponytail: a failed reading is skipped silently; surface via $.ui.status if it matters
@@ -687,9 +614,15 @@ export const register: Register = on => {
     return done
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'sysmon' }, async $ => {
+  // With a holiday's name, Clawd tries its costume on, until the command runs without one
+  on('command.run', { command: 'sysmon' }, async ($, e) => {
+    const wanted = e.args.trim().toLowerCase()
+    tryOn = HOLIDAYS.find(h => h === wanted)
     await openPane($, title)
-    return { text: 'Sysmon online.' }
+    return {
+      text: tryOn ? `Sysmon online. Clawd is dressed for ${tryOn}, until you run /sysmon again.`
+        : wanted ? `Sysmon online. Clawd has no costume for that: try ${HOLIDAYS.join(', ')}.` : 'Sysmon online.',
+    }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -744,10 +677,15 @@ export const register: Register = on => {
       : 'no rebuilds after a pause', billed ? RED : GREEN)] : []
     const tall = Number(s.tokens.length > 0) + Number(!!mainLoop) // TOK and HIT, next to the short RX, TX and TPS
     const head = 2 + s.limits.length + Number(!!s.power) + Number(s.mem !== null) + Number(!!s.cpu) + Number(showMarks) + cacheRows.length + billRows.length
-    // Clawd's 4 rows at the bottom, only where every graph still gets a row of its own; it says the
+    // Clawd's rows at the bottom, only where every graph still gets a row of its own; it says the
     // attention lines, which otherwise head the pane
-    const pet = cols >= 24 && graphRows(room, head + 4, 3, tall) > 0
-    const rows = graphRows(room, head + (pet ? 4 : shown.length), 3, tall)
+    const height = clawdHeight(showAt(s.now))
+    const pet = cols >= 24 && graphRows(room, head + height, 3, tall) > 0
+    const rows = graphRows(room, head + (pet ? height : shown.length), 3, tall)
+    // The apps redraw Clawd with the pane, once a second
+    const isLive = pet && e.surface === 'terminal'
+    const at = isLive ? Math.max(s.now, await read($, clawdAt)) : s.now
+    if (isLive) stage = { cols, isWaiting: shown.length > 0, at }
     // The label reads as a caption under its braille. While the pane narrows, a row drawn for the old width
     // is cut at its oldest end: wrapped, it would double every graph's height until the redraw.
     const graph = (label: string, value: string, xs: number[], max: number, color: string, height: number, under?: string) => (
@@ -782,8 +720,8 @@ export const register: Register = on => {
         {cacheRows}
         {mainLoop && graph('HIT', `${last(c.hits).toFixed(1)}% :: read ${kTok(mainLoop.read)} · write ${kTok(mainLoop.write)}`, c.hits, 100, MAGENTA, rows)}
         {billRows}
-        {pet && clawdRows(s, shown, cols).map(runs => (
-          <Text wrap="truncate">{runs.map(r => <Text color={r.color}>{r.text}</Text>)}</Text>
+        {pet && clawdRows(s, shown, cols, showAt(at)).map(runs => (
+          <Text wrap="truncate">{runs.map(r => <Text color={r.color} {...(r.on ? { backgroundColor: r.on } : {})}>{r.text}</Text>)}</Text>
         ))}
       </Box>
     )
