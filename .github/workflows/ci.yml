@@ -40,6 +40,15 @@ jobs:
         run: claude plugin validate --profile directory .
       - name: Test
         run: claude plugin test .
+      # The README's command, on the commit under test: a pull request's comes from its own fork
+      - name: Install from the marketplace on GitHub
+        env:
+          CLAUDE_CODE_PLUGIN_PREFER_HTTPS: 1 # a runner has no SSH key
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name || github.repository }}#${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          claude plugin install sysmon --marketplace "$SOURCE"
+          claude plugin list --json | jq --exit-status --arg version "$(jq --raw-output .version .claude-plugin/plugin.json)" \
+            'any(.[]; .id == "sysmon@claude-sysmon" and .version == $version and .enabled)'
 
   lint:
     name: Lint
@@ -67,3 +76,8 @@ jobs:
       - name: Workflows
         if: ${{ !cancelled() }}
         uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+      - name: Workflow security
+        if: ${{ !cancelled() }}
+        uses: docker://ghcr.io/zizmorcore/zizmor:1.34.0@sha256:7f345fd799c6c70a228d2e32e36cd5cf679fd622bc4431bc9cd8a8c02cda27c3
+        with:
+          args: --offline --min-severity medium .github
