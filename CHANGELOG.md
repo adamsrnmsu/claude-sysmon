@@ -3,7 +3,7 @@
 Each version of sysmon, newest first. Installed copies update with
 `claude plugin update sysmon@claude-sysmon`.
 
-## 0.6.0 - 2026-12-31
+## 0.6.0 - 2027-01-01
 
 This version needs Claude Code 2.1.333 or later.
 
