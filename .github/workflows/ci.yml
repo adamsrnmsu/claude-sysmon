@@ -45,9 +45,12 @@ jobs:
         env:
           CLAUDE_CODE_PLUGIN_PREFER_HTTPS: 1 # a runner has no SSH key
           SOURCE: ${{ github.event.pull_request.head.repo.full_name || github.repository }}#${{ github.event.pull_request.head.sha || github.sha }}
+        # The version comes from that commit too. The checkout is a pull request merged into main, which may be ahead.
         run: |
           claude plugin install sysmon --marketplace "$SOURCE"
-          claude plugin list --json | jq --exit-status --arg version "$(jq --raw-output .version .claude-plugin/plugin.json)" \
+          version=$(curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/${SOURCE/\#//}/.claude-plugin/plugin.json" | jq --raw-output .version)
+          claude plugin list --json | jq --exit-status --arg version "$version" \
             'any(.[]; .id == "sysmon@claude-sysmon" and .version == $version and .enabled)'
 
   lint:
