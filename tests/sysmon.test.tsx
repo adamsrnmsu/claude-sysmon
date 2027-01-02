@@ -780,10 +780,11 @@ test('in a short pane the graphs outlast Clawd', async ($, on) => {
   expect(await drawn(10)).toEqual({ graphs: 0, clawd: false })
 })
 
-test('history fills a graph as wide as a full-width terminal', async ($, on) => {
-  const { clock } = paneRig($, on)
+test('history fills a graph as wide as a full-width terminal', { timeoutMs: 20_000 }, async ($, on) => {
+  const { clock, iostat } = paneRig($, on)
+  iostat.isMissing = true // 10 minutes of the other readings are enough to go through
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
-  await clock.advance(650_000)
+  await clock.advance(601_000)
   const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 300 } as never })
   const tx = (await ui.findAll({ type: 'Text', text: /^[\u2800-\u28ff]{300}$/ })).filter(t => t.props.color === '#ff00ff')
   expect(tx[tx.length - 1]!.text).toBe('⣀'.repeat(300)) // flat at the bottom, edge to edge

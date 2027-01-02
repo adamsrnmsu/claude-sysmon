@@ -147,8 +147,9 @@ test('April Fools turns Clawd upside down, Pride trails a rainbow, and a year or
   expect([said('newyear', '2026-12-31T12:00:00'), said('newyear', '2027-01-01T12:00:00'), said('birthday', '2027-02-24T12:00:00')]).toEqual(['2027!', '2027!', '2 today!'])
 })
 
-test('a costume stays on through every act, and fits the box', () => {
-  for (const holiday of HOLIDAYS) {
+// A test each: every frame of every act is a lot to draw for one
+for (const holiday of HOLIDAYS) {
+  test(`the ${holiday} costume stays on through every act, and fits the box`, () => {
     const colors = new Set([...costumeOf(holiday, 0).front, ...costumeOf(holiday, 0).behind].flat().filter(Boolean))
     if (holiday === 'aprilfools') colors.add('#d97757') // nothing on: Clawd itself is the joke
     const show = (at: number, more: Show = {}) => clawdRows(CALM, [], 0, { at, holiday, ...more })
@@ -168,8 +169,10 @@ test('a costume stays on through every act, and fits the box', () => {
     expect(text(clawdRows(CALM, ['a job'], 60, { at: 3000, holiday }))[clawdHeight({ holiday }) - 3]).toContain('< a job') // beside the head still
     expect(worn(show(3000, { isStill: true }))).toBe(true)
     for (const at of [62_000, 181_000, 182_000]) expect([holiday, at, worn(clawdRows(CALM, [], 60, { at, holiday }))]).toEqual([holiday, at, true])
-  }
-  // the dino comes along, on the same ground
+  })
+}
+
+test('the dino comes along to a holiday, on the same ground', () => {
   const visit = text(clawdRows(CALM, [], 40, { at: 310_000, holiday: 'christmas' }))
   expect(visit).toHaveLength(5)
   expect(visit[4]).toMatch(/▘▘ ▝▝ +▘▘ ▘▘/)
