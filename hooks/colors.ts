@@ -1,9 +1,11 @@
 export const GREEN = '#00ff41'
+export const MOSS = '#00a046' // a green that leaves the eye to the red beside it
 export const RED = '#ff0033'
 export const ORANGE = '#ff8800'
 export const BLUE = '#4da6ff'
 export const CYAN = '#00ffff'
 export const MAGENTA = '#ff00ff'
 export const AMBER = '#ffd000'
+export const CLAY = '#d97757' // Clawd, and what Clawd says
 export const PINK = '#ff79c6'
 export const DIM = '#8a8a8a'

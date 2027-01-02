@@ -99,6 +99,8 @@ const shape = (ch, x, y) => {
     return [0, 1, 2, 3].filter(bit => (QUADS[ch] >> bit) & 1)
       .map(bit => rect(x + (bit % 2) * (W / 2), y + (bit >> 1) * (H / 2), W / 2, H / 2)).join('')
   }
+  const eighths = ' ▁▂▃▄▅▆▇'.indexOf(ch)
+  if (eighths > 0) return rect(x, y + H - (eighths * H) / 8, W, (eighths * H) / 8)
   if (SHADES[ch]) return rect(x, y + 3, W, H - 6)
   return SHAPES[ch]?.(x, y)
 }

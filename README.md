@@ -5,7 +5,7 @@ graphs of network traffic (RX and TX), model output speed (TPS) and context toke
 turn, along with rate limits, cost, battery, prompt-cache countdowns and an attention
 line for agents that are waiting on you.
 
-![The sysmon pane: uptime and cost, agents, two rate limits, power, memory and CPU readouts, then graphs of RX, TX, tokens per second, context tokens and cache hits, with Clawd in sunglasses at the bottom](docs/img/pane.svg)
+![The sysmon pane: uptime and cost, agents, two rate limits, power, memory and CPU readouts, then graphs of RX, TX, tokens per second and context tokens, then the prompt cache, with Clawd in sunglasses at the bottom](docs/img/pane.svg)
 
 ## Install
 
@@ -59,7 +59,6 @@ Each graph's label sits under it as a caption, and the newest sample is at the r
   conversation. With auto-compact off, that is the whole context window. A red `▼` marks a
   turn where the context fell by 30% or more, such as a compaction. `/clear` starts the
   graph over.
-- **HIT**: the share of each main request's prompt that the cache served.
 
 ### Prompt cache
 
@@ -70,6 +69,11 @@ Each graph's label sits under it as a caption, and the newest sample is at the r
   writes again. The lifetime (1h or 5m) comes from each request's own cache-write split, and
   the clock runs from the request's start. Until a request names a lifetime the row reads
   `· SEEN`.
+- **HIT**: how much of each main request's prompt the cache served, as a bar with a column for
+  each request, the newest at the right edge. Green is what the cache served, and red is what
+  Claude Code sent again or for the first time. The label counts a request as missed when the
+  cache served less than half of it. The bar leaves out the session's first request, which has
+  no cache to hit. A narrow pane leaves out the read and write sizes.
 - **SUB**: a tile per subagent (workflow agents included) with its cache fuse, usually 5
   minutes. A running agent's fuse burns while it waits on a tool: `◐ LOW` under a minute,
   `✗ BURN` once it ran out, which means its next request rebuilds the cache. Finished agents
@@ -139,8 +143,8 @@ In a terminal, Clawd moves 4 times a second. In the apps, Clawd moves once a sec
 
 The pane fits itself to the room it gets. The graphs shrink first, from 4 rows down to 1 (RX,
 TX and TPS are drawn a little shorter than the rest). Then Clawd leaves, and the attention
-lines head the pane as red `ATTN` rows instead. Last, the graphs go and every label stays. A
-narrow pane shortens the rate-limit bars and cuts the ends of long rows.
+lines head the pane as `ATTN` rows instead, in Clawd's color. Last, the graphs go and every
+label stays. A narrow pane shortens the rate-limit bars and cuts the ends of long rows.
 
 Unless the theme is one of Claude Code's dark themes, the pane paints its own dark
 background, so the neon stays readable.

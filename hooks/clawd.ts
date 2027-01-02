@@ -1,8 +1,7 @@
 import type { Samples } from '../types'
-import { AMBER, BLUE, CYAN, DIM, PINK } from './colors'
+import { AMBER, BLUE, CLAY, CYAN, DIM, PINK } from './colors'
 import { type Costume, costumeOf, type Holiday, juggled, PARTY, pick, RAINBOW } from './holidays'
 
-const CLAY = '#d97757'
 const HAT = '#b0b0ff'
 const WOOD = '#a0522d'
 const LEAF = '#7ccf5a'
