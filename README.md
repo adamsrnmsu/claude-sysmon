@@ -5,7 +5,7 @@ graphs of network traffic (RX and TX), model output speed (TPS) and context toke
 turn, along with rate limits, cost, battery, prompt-cache countdowns and an attention
 line for agents that are waiting on you.
 
-![The sysmon pane: uptime and cost, agents, two rate limits, power, memory and CPU readouts, then graphs of RX, TX, tokens per second, context tokens and cache hits, with Clawd in a top hat at the bottom](docs/img/pane.svg)
+![The sysmon pane: uptime and cost, agents, two rate limits, power, memory and CPU readouts, then graphs of RX, TX, tokens per second, context tokens and cache hits, with Clawd in sunglasses at the bottom](docs/img/pane.svg)
 
 ## Install
 
@@ -89,16 +89,49 @@ recovers and crosses again.
 
 ### Clawd
 
-Clawd stands at the bottom of the pane and blinks. While something waits on you, Clawd says
-so, in at most two lines:
+Clawd lives at the bottom of the pane. While something waits on you, Clawd stands still and
+says so, in at most two lines:
 
 - background jobs that are blocked or failed
 - subagents that failed or wait for your approval, in any session on the machine
 - sessions sitting on a permission or input prompt
 
-Otherwise Clawd does a trick every so often: a nap, a flower from behind the back, or a top
-hat. Every two minutes there is a trip across the pane by canoe, then by hopping, and every
-third time a dino walks in for a high five instead.
+While Claude writes, Clawd types along on a keyboard. The rest of the time, Clawd puts on an
+act every 11 seconds, in turn: sunglasses, a dance, a nap, juggling, jumping, a flower,
+weightlifting, coffee, a top hat and a look around. Every two minutes there is a trip across
+the pane by canoe, then by hopping, and every third time a dino walks in for a high five
+instead.
+
+On holidays, Clawd dresses up, and the top hat's turn goes to an act for the day:
+
+![Clawd in all seventeen costumes, from a party hat for New Year's to a Santa hat for Christmas](docs/img/costumes.svg)
+
+| Name | When | Costume |
+| :- | :- | :- |
+| `newyear` | December 31 and January 1 | Party hat |
+| `valentines` | February 14 | Heart-shaped glasses |
+| `birthday` | February 24, when Claude Code first came out | A cake with a candle |
+| `piday` | March 14 | The letter π |
+| `stpatricks` | March 15 to 17 | Leprechaun hat |
+| `aprilfools` | April 1 | None: Clawd is upside down |
+| `easter` | The week before Easter, to Easter Monday | Bunny ears |
+| `maythe4th` | May 4 | Hooded robe and a sword of light |
+| `pride` | June | Rainbow hair, and a rainbow behind Clawd on trips |
+| `july4` | July 1 to 5 | Uncle Sam hat |
+| `laborday` | The weekend of Labor Day (US), from Friday | Hard hat |
+| `pirate` | September 19, Talk Like a Pirate Day | Captain's hat and an eye patch |
+| `halloween` | October 20 to 31 | Witch's hat |
+| `dayofthedead` | November 1 and 2 | Sugar skull and marigolds |
+| `thanksgiving` | The week of Thanksgiving (US) | Turkey tail |
+| `hanukkah` | The eight nights | A menorah, with one more candle each evening from 6 PM |
+| `christmas` | December 10 to January 6 | Santa hat |
+
+The dates go by your computer's clock. Hanukkah goes before the Santa hat, except on
+December 24 and 25. To see a costume on any day, run `/sysmon` with its name, such as
+`/sysmon halloween`. Plain `/sysmon` goes back to the calendar.
+
+In a terminal, Clawd moves 4 times a second. In the apps, Clawd moves once a second. With
+**Reduce motion** on in `/config`, Clawd only blinks.
 
 ### Small terminals
 

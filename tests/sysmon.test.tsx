@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 
-import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fit, fuse, graphRows, iostatReader, parseNetstat, parsePmset, parseVmStat, rate, shift, shortRows, signed, tiles, ttlOf } from '../hooks/register'
+import { alarms, bar, braille, cacheSend, cacheStep, clock, drops, dur, fit, fuse, graphRows, iostatReader, parseNetstat, parsePmset, parseVmStat, rate, shortRows, signed, tiles, ttlOf } from '../hooks/register'
+import { clawd, clawdRows, shift } from '../hooks/clawd'
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
 Pages free:                                     4797.
@@ -79,7 +80,7 @@ test('braille draws a right-aligned line joined between points', async () => {
 })
 
 test('samples every second and draws the network and token-speed graphs in the pane', async ($, on) => {
-  const clock = mock.clock(on)
+  const clock = mock.clock(on, { now: PLAIN })
   let rx = 4000
   on('process.run', ($, e) => {
     const cmd = e.argv[0]
@@ -104,7 +105,7 @@ test('samples every second and draws the network and token-speed graphs in the p
     expect(texts[texts.length - 1]).toMatch(/^▌TX/)
     expect(texts[0]).toMatch(/^[\u2800-\u28ff]+$/)
     const all = (await ui.findAll({ type: 'Text' })).map(t => t.text)
-    expect(all.findIndex(t => /▝▜█████▛/.test(t))).toBeGreaterThan(all.findIndex(t => /^▌TPS/.test(t))) // Clawd at the bottom
+    expect(all.findIndex(t => /▘▘ ▝▝/.test(t))).toBeGreaterThan(all.findIndex(t => /^▌TPS/.test(t))) // Clawd at the bottom
     await ui.unmount()
   }
 })
@@ -302,32 +303,26 @@ test('sums agents and attention across live sessions from registry and heartbeat
   expect(JSON.parse(written['/h/.claude/sysmon/me.json']!)).toMatchObject({ running: 1, attn: [], prompt: '' })
 })
 
-test('Clawd stands still, says what waits on the person and does a trick now and then', async () => {
+test('Clawd says what waits on the person, and rests and blinks between its acts', async () => {
   const calm = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
-  expect(clawd({ ...calm, mem: 95, now: 11_000 }, false, 0).say).toBe('') // no alarm reaction
-  expect(clawd({ ...calm, now: 41_000 }, true, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // no trick while relaying
+  const at = (sec: number) => clawd({ ...calm, now: sec * 1000 }, false, 0)
+  expect(clawd({ ...calm, now: 41_000 }, true, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // no act while relaying
   expect(clawdRows(calm, ['session x :: needs you'], 0)[1]!.map(r => r.text).join('')).toMatch(/< session x :: needs you/)
-  expect(clawd({ ...calm, tps: [40] }, false, 0).say).toBe('...')
-  expect(clawd({ ...calm, tps: [0.5] }, false, 0).say).toBe('...') // any streaming at all
-  expect(clawd({ ...calm, now: 21_000 }, false, 0).say).toBe('') // the flower comes out before the ta-da
-  expect(clawdRows(calm, [], 0)[0]!.every(r => r.color === '#d97757')).toBe(true) // no hat, no hat color
-  expect(clawd({ ...calm, now: 1_000 }, false, 0).say).toBe('zZ') // first cycle: a nap
-  expect(clawd({ ...calm, now: 15_000 }, false, 0)).toEqual({ pose: 'blink', say: '', x: 0 })
-  expect(clawd({ ...calm, now: 10_000 }, false, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // a blink every 15s, not 5s
-  expect(clawd({ ...calm, now: 11_000 }, false, 0)).toEqual({ pose: 'idle', say: '', x: 0 })
-  // second cycle pulls out a flower, third puts on a hat
-  expect(clawdRows({ ...calm, now: 22_000 }, [], 0)[0]).toContainEqual({ text: '✿', color: '#ff79c6' })
-  expect(clawdRows({ ...calm, now: 40_000 }, [], 0)[0]!.some(r => r.text.includes('▄███▄') && r.color === '#b0b0ff')).toBe(true)
-  // every frame is the same width and Clawd's feet never move
-  const rows = Array.from({ length: 120 }, (_, t) => clawdRows({ ...calm, now: t * 1000 }, [], 0))
-  expect(new Set(rows.flat().map(r => r.map(x => x.text).join('').length)).size).toBe(1)
-  expect(new Set(rows.map(r => r[3]!.map(x => x.text).join(''))).size).toBe(1)
+  expect(clawd({ ...calm, mem: 95, now: 8_000 }, false, 0)).toEqual({ pose: 'idle', say: '', x: 0 }) // no alarm reaction
+  for (const sec of [7, 10, 18, 29, 32]) expect([sec, at(sec)]).toEqual([sec, { pose: 'idle', say: '', x: 0 }]) // 4 seconds of rest
+  expect(at(30)).toEqual({ pose: 'blink', say: '', x: 0 }) // a blink every 15s
+  expect(at(31).pose).toBe('idle')
+  // the sixth act pulls out a flower, the ninth puts on a hat
+  expect([at(55).say, at(57).say]).toEqual(['', 'ta-da']) // the flower comes out before the ta-da
+  expect(clawdRows({ ...calm, now: 57_000 }, [], 0)[0]).toContainEqual({ text: '✿', color: '#ff79c6' })
+  expect(clawdRows({ ...calm, now: 88_000 }, [], 0)[0]!.some(r => r.text.includes('▄███▄') && r.color === '#b0b0ff')).toBe(true)
+  expect(clawdRows({ ...calm, now: 8_000 }, [], 0)[0]!.every(r => r.color === '#d97757')).toBe(true) // no hat, no hat color
 })
 
 test('Clawd crosses the bottom once every 2 minutes, by canoe and then by hopping', () => {
   const calm = { mem: 50, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0, tps: [0], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '', sessions: 0, busy: 0, peerRunning: 0, cache: { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 } }
   const at = (sec: number, cols = 40) => clawd({ ...calm, now: sec * 1000 }, false, cols)
-  expect(at(59)).toEqual({ pose: 'idle', say: '', x: 0 }) // home until halfway through the cycle
+  expect(at(59).x).toBe(0) // home until halfway through the cycle
   expect(at(60)).toEqual({ pose: 'canoe', say: '', x: 0 })
   expect(at(61)).toEqual({ pose: 'stroke', say: '', x: 3 }) // 3 columns a second, the paddle on the other side
   expect(at(72).x).toBe(36)
@@ -350,7 +345,9 @@ test('Clawd crosses the bottom once every 2 minutes, by canoe and then by hoppin
   // a hop is all clay, with no water
   const hop = clawdRows({ ...calm, now: 181_000 }, [], 40)
   expect(hop.flat().every(r => r.color === '#d97757')).toBe(true)
-  expect(hop[3]!.map(r => r.text).join('')).toBe(' '.repeat(18))
+  expect(hop[3]!.map(r => r.text).join('')).toBe(' '.repeat(24))
+  // past the edge it is gone: no row outgrows the pane, which would end it in a mark
+  for (let sec = 60; sec < 73; sec++) for (const row of clawdRows({ ...calm, now: sec * 1000 }, [], 40)) expect(row.map(r => r.text).join('').length).toBeLessThanOrEqual(40)
   // one attention line is enough to keep Clawd home
   expect(clawdRows({ ...calm, now: 61_000 }, ['a'], 40)[3]!.map(r => r.text).join('')).toMatch(/^ {4}▘▘/)
 })
@@ -510,8 +507,10 @@ test('tiles: most urgent first, cold last, a finished agent leaves 10 minutes af
 })
 
 type Body = Extract<Parameters<typeof test>[1], (...a: never[]) => unknown>
-const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
-  const clock = mock.clock(on)
+// Starts in 1970, on a day when Clawd wears a Santa hat; PLAIN is one when it wears nothing
+const PLAIN = new Date(1970, 1, 10, 12).getTime()
+const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1], now = 0) => {
+  const clock = mock.clock(on, { now })
   const out = (argv: readonly string[]) => argv[0] === 'sysctl' ? '131072' : argv[0] === 'vm_stat' ? VM
     : argv[0] === 'pmset' ? (argv[2] === 'batt' ? power.batt : power.therm)
     : argv[0] === 'netstat' ? NET.replace(' 4000 ', ` ${4000 + net.bytes} `) : ''
@@ -625,7 +624,7 @@ test('draws the cache section from model requests and subagent spawns', async ($
 })
 
 test('the cache rows count toward fitting the graphs to the pane', async ($, on) => {
-  const { clock, rig, step, pane } = paneRig($, on)
+  const { clock, rig, step, pane } = paneRig($, on, PLAIN)
   rig.usage = use(0, 180_000, '5m')
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await step()
@@ -649,7 +648,7 @@ test('the cache rows count toward fitting the graphs to the pane', async ($, on)
 })
 
 test('the power row and the compaction marks count toward the fit too', async ($, on) => {
-  const { step, pane, clock } = paneRig($, on)
+  const { step, pane, clock } = paneRig($, on, PLAIN)
   const ctx = [40_000, 100_000, 20_000]
   on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: ctx.shift() ?? 0, window: 200_000 } } }))
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
@@ -765,14 +764,14 @@ test('a narrow pane shrinks the limit bar and keeps the percentage in view', asy
 })
 
 test('in a short pane the graphs outlast Clawd', async ($, on) => {
-  const { clock, pane } = paneRig($, on)
+  const { clock, pane } = paneRig($, on, PLAIN)
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   await clock.advance(5000)
   const drawn = async (room: number) => {
     const ui = await pane(room)
     const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
     await ui.unmount()
-    return { graphs: texts.filter(t => /^[\u2800-\u28ff]+$/.test(t)).length, clawd: texts.some(t => /▝▜█████▛/.test(t)) }
+    return { graphs: texts.filter(t => /^[\u2800-\u28ff]+$/.test(t)).length, clawd: texts.some(t => /▘▘ ▝▝/.test(t)) }
   }
   // text rows UP, AGT, PWR, MEM, CPU = 5 and three graphs of a label and a row = 6; Clawd needs 4 more
   expect(await drawn(15)).toEqual({ graphs: 3, clawd: true })

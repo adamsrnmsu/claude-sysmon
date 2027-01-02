@@ -16,13 +16,13 @@ const esc = text => text.replace(/[&<>"]/g, ch => `&#${ch.charCodeAt(0)};`)
 
 const engine = `
 export const atom = (ref, initial) => ({ ref, initial })
-export const read = async $ => $.sample
+export const read = async ($, atom) => (atom.ref.key === 'samples' ? $.sample : atom.initial)
 export const update = () => { throw new Error('the docs build only draws') }
 globalThis.h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
 `
 const bundle = at('node_modules/.cache/register.mjs')
 await build({
-  entryPoints: [at('../hooks/register.tsx')], outfile: bundle,
+  stdin: { contents: "export * from './hooks/register'; export { clawdRows } from './hooks/clawd'; export { HOLIDAYS } from './hooks/holidays'", resolveDir: at('..') }, outfile: bundle,
   bundle: true, format: 'esm', jsx: 'transform', jsxFactory: 'h', tsconfigRaw: {},
   plugins: [{
     name: 'engine',
@@ -32,7 +32,7 @@ await build({
     },
   }],
 })
-const { register } = await import(pathToFileURL(bundle))
+const { register, clawdRows, HOLIDAYS } = await import(pathToFileURL(bundle))
 let render
 register((event, ...rest) => {
   if (event === 'ui.render') render = rest.at(-1)
@@ -50,8 +50,8 @@ const rowsOf = (node, cols) => {
   const walk = (child, style) => {
     if (typeof child === 'string') runs.push({ ...style, text: child })
     else if (child) {
-      const { color = style.color, bold = style.bold, dimColor: dim = style.dim } = child.props
-      for (const c of child.children) walk(c, { color, bold, dim })
+      const { color = style.color, bold = style.bold, dimColor: dim = style.dim, backgroundColor: on = style.on } = child.props
+      for (const c of child.children) walk(c, { color, bold, dim, on })
     }
   }
   walk(node, {})
@@ -81,6 +81,8 @@ const SHAPES = {
   '✗': (x, y) => `M${num(x + 1.2)} ${num(y + 6.4)}l1.3-1.3l2 2.4l2-2.4l1.3 1.3l-2.2 2.6l2.2 2.6l-1.3 1.3l-2-2.4l-2 2.4l-1.3-1.3l2.2-2.6z`,
   '✿': (x, y) => [[0, -2.7], [2.6, -0.8], [1.6, 2.2], [-1.6, 2.2], [-2.6, -0.8]].map(([dx, dy]) => disc(x + 4.5 + dx, y + 9 + dy, 1.7)).join(''),
   '✶': (x, y) => `M${num(x + 4.5)} ${num(y + 4)}l1.2 3.6l3.3 1.4l-3.3 1.4l-1.2 3.6l-1.2-3.6l-3.3-1.4l3.3-1.4z`,
+  '♪': (x, y) => `${disc(x + 3.2, y + 12.6, 2)}${rect(x + 4.4, y + 4.5, 1, 8)}${rect(x + 5.4, y + 4.5, 2, 2)}`,
+  '♫': (x, y) => `${disc(x + 2, y + 12.6, 1.8)}${disc(x + 6.4, y + 12.6, 1.8)}${rect(x + 3, y + 4.5, 0.9, 8)}${rect(x + 7.4, y + 4.5, 0.9, 8)}${rect(x + 3.9, y + 4.5, 3.5, 2)}`,
 }
 const TEXT = /^[\x20-\x7e·…]$/ // what any monospaced font has
 
@@ -101,18 +103,20 @@ const shape = (ch, x, y) => {
   return SHAPES[ch]?.(x, y)
 }
 
-const screenshot = (rows, cols) => {
+const screenshot = (rows, cols, title = '>_ SYSMON :: localhost') => {
   const pad = 16
   const top = 40
   const width = cols * W + pad * 2
   const height = rows.length * H + top + pad
+  const grounds = [] // cells with a color behind them
   const paths = new Map() // fill attributes: path data
   const texts = []
   rows.forEach((cells, r) => {
     const y = top + r * H
     let run
-    cells.forEach(({ ch, color, bold, dim }, c) => {
+    cells.forEach(({ ch, color, bold, dim, on }, c) => {
       const x = pad + c * W
+      if (on) grounds.push(`<path fill="${on}" d="${rect(x, y, W, H)}"/>`)
       const d = shape(ch, x, y)
       if (d === undefined && !TEXT.test(ch)) throw new Error(`no shape for ${ch} (U+${ch.codePointAt(0).toString(16)})`)
       if (d !== undefined || ch === ' ') {
@@ -131,8 +135,8 @@ const screenshot = (rows, cols) => {
   })
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="15">
 <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="8" fill="#101010" stroke="#3a3a3a"/>
-<text x="${pad}" y="25" fill="#8a8a8a">&gt;_ SYSMON :: localhost</text>
-${[...paths].map(([fill, d]) => `<path ${fill} fill-rule="evenodd" d="${d}"/>`).join('\n')}
+<text x="${pad}" y="25" fill="#8a8a8a">${esc(title)}</text>
+${grounds.map(g => `${g}\n`).join('')}${[...paths].map(([fill, d]) => `<path ${fill} fill-rule="evenodd" d="${d}"/>`).join('\n')}
 ${texts.map(t => `<text ${t.style} y="${num(t.y)}" x="${t.xs.join(' ')}">${esc(t.text)}</text>`).join('\n')}
 </svg>
 `
@@ -148,13 +152,29 @@ for (const [name, { cols, rows, sample }] of Object.entries(scenes)) {
   writeFileSync(at(`img/${name}.svg`), screenshot(drawn, cols))
 }
 
+// Clawd in every costume, 6 to a row, as it stands at rest
+const ACROSS = 6
+const WIDE = 16
+const costumes = []
+for (let i = 0; i < HOLIDAYS.length; i += ACROSS) {
+  const block = HOLIDAYS.slice(i, i + ACROSS).map(holiday => {
+    const drawn = clawdRows(scenes.pane.sample, [], 0, { at: scenes.pane.sample.now, isStill: true, holiday })
+      .map(runs => runs.flatMap(({ text, ...style }) => [...text].map(ch => ({ ch, ...style }))).slice(0, WIDE))
+    const blank = [...' '.repeat(WIDE)].map(ch => ({ ch, color: '#8a8a8a' }))
+    return [...Array(5 - drawn.length).fill(blank), ...drawn, [...`  ${holiday}`.padEnd(WIDE)].map(ch => ({ ch, color: '#8a8a8a' })), blank]
+  })
+  for (let r = 0; r < 7; r++) costumes.push(block.flatMap(rows => rows[r]))
+}
+writeFileSync(at('img/costumes.svg'), screenshot(costumes, ACROSS * WIDE, '/sysmon <name>'))
+
 // --- The page: README.md in a small template
 
 const readme = readFileSync(at('../README.md'), 'utf8')
 const { repository, version, description } = JSON.parse(readFileSync(at('../.claude-plugin/plugin.json'), 'utf8'))
 
 const shown = [...readme.matchAll(/\]\(docs\/img\/([\w-]+)\.svg\)/g)].map(m => m[1])
-const odd = [...shown.filter(name => !scenes[name]), ...Object.keys(scenes).filter(name => !shown.includes(name))]
+const drawings = [...Object.keys(scenes), 'costumes']
+const odd = [...shown.filter(name => !drawings.includes(name)), ...drawings.filter(name => !shown.includes(name))]
 if (odd.length) throw new Error(`README.md and scenes.mjs disagree about: ${odd.join(', ')}`)
 
 const sections = []
@@ -185,4 +205,4 @@ rmSync(site, { recursive: true, force: true })
 mkdirSync(site)
 writeFileSync(`${site}/index.html`, page)
 cpSync(at('img'), `${site}/img`, { recursive: true })
-console.log(`_site/index.html and ${Object.keys(scenes).length} screenshots`)
+console.log(`_site/index.html and ${drawings.length} screenshots`)

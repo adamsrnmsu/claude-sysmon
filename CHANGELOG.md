@@ -3,6 +3,24 @@
 Each version of sysmon, newest first. Installed copies update with
 `claude plugin update sysmon@claude-sysmon`.
 
+## 0.7.0 - 2027-01-01
+
+### Added
+
+- Clawd types on a keyboard while Claude writes.
+- Clawd has seven new acts: sunglasses, a dance, juggling, jumping, weightlifting, coffee and a look around.
+- With Reduce motion on in `/config`, Clawd only blinks.
+- Clawd dresses up for seventeen holidays, from New Year's to Christmas. `/sysmon halloween` shows that costume on
+  any day.
+
+### Changed
+
+- Clawd performs every 11 seconds, not every 20, and moves 4 times a second in a terminal.
+
+### Fixed
+
+- On a trip, Clawd leaves the pane without a `…` at the edge.
+
 ## 0.6.0 - 2027-01-01
 
 This version needs Claude Code 2.1.333 or later.

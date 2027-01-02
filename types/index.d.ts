@@ -54,6 +54,6 @@ export type Beat = { at: number; running: number; attn: string[]; prompt: string
 
 declare module 'claude-code' {
   interface PluginState {
-    sysmon: { samples: Shaped<Samples> }
+    sysmon: { samples: Shaped<Samples>; clawd: number }
   }
 }
