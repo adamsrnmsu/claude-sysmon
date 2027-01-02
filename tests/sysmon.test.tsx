@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 
-import { alarms, bar, braille, cacheSend, cacheStep, clock, drops, dur, fit, fuse, graphRows, iostatReader, parseNetstat, parsePmset, parseVmStat, rate, shortRows, signed, tiles, ttlOf } from '../hooks/register'
+import { alarms, bar, braille, cacheSend, cacheStep, clock, drops, dur, fit, fuse, graphRows, hitBar, iostatReader, parseNetstat, parsePmset, parseVmStat, rate, shortRows, signed, tiles, ttlOf } from '../hooks/register'
 import { clawd, clawdRows, shift } from '../hooks/clawd'
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
@@ -566,6 +566,21 @@ const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1], now = 0) => {
   return { clock, rig, step, pane, iostat, ran, net, power }
 }
 
+test('the hit bar has a column for each request, red for the share that the cache did not serve', () => {
+  const [hit, miss] = ['#00a046', '#ff0033']
+  // the first request is left out: there was no cache to hit yet
+  expect(hitBar([0, 100, 97, 93, 50, 6, 0], 10)).toEqual([
+    { text: '    ██', color: hit }, // nothing yet, then a few new tokens, as in any turn
+    { text: '▇▄', color: hit, on: miss },
+    { text: '██', color: miss },
+  ])
+  expect(hitBar([], 4)).toEqual([{ text: '    ', color: hit }])
+  expect(hitBar([0], 4)).toEqual([{ text: '    ', color: hit }])
+  // the newest at the right edge, and never wider than the pane
+  const many = [...Array(300).fill(0), ...Array(5).fill(100)]
+  expect(hitBar(many, 8)).toEqual([{ text: '███', color: miss }, { text: '█████', color: hit }])
+})
+
 test('draws the cache section from model requests and subagent spawns', async ($, on) => {
   const { clock, rig, step } = paneRig($, on)
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
@@ -587,10 +602,18 @@ test('draws the cache section from model requests and subagent spawns', async ($
     expect(await ui.find({ type: 'Text', text: /^▓{60}$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /SUB.*1 :: 1 run · 0 low · 0 burn · 0 warm$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /T8 implement {2}▸ RUN/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /HIT.*99\.4% :: read 180\.0k · write 1\.0k/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /HIT.*99\.4% :: 0 of 1 missed :: read 180\.0k · write 1\.0k/ })).toBeDefined()
+    // the label heads its bar, as CACHE's does: two bars in a row would read as one
+    const all = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    const label = all.findIndex(t => /^▌HIT .*missed/.test(t))
+    expect(all.slice(label).find(t => t.length === 60)).toBe('█'.padStart(60))
     expect(await ui.find({ type: 'Text', text: /BILL.*no rebuilds/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /next turn rewrites/ })).toBeUndefined()
     await ui.unmount()
+    // a narrow pane names the misses in full, where a longer label would be cut short
+    const slim = await $.ui.mount({ plugin: 'sysmon', surface, component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 35 } as never })
+    expect(await slim.find({ type: 'Text', text: /^▌HIT 99\.4% :: 0 of 1 missed$/ })).toBeDefined()
+    await slim.unmount()
   }
   // the agent finishes: its tile cools instead of burning
   await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer', turnId: 'x', agentId: 'a1' })
@@ -620,6 +643,8 @@ test('draws the cache section from model requests and subagent spawns', async ($
   await step()
   ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns: 60 } as never })
   expect(await ui.find({ type: 'Text', text: /BILL.*main 1 \(182\.0k\) :: agents 0 \(0\) :: rebuilt after a pause/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /HIT.*0\.0% :: 1 of 3 missed/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^█$/ })).toMatchObject({ props: { color: '#ff0033' } })
   await ui.unmount()
 })
 
@@ -631,20 +656,19 @@ test('the cache rows count toward fitting the graphs to the pane', async ($, on)
   await $.agent.spawn({ tool_use_id: 'w1', prompt: 'go', description: 'T8 implement', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true } as never)
   await step('a1')
   await clock.advance(1000)
-  // text rows: UP, AGT, PWR, MEM, CPU, CACHE, its bar, SUB, 2 tile rows, BILL = 11; Clawd 4; short graphs RX TX TPS, tall HIT
+  // text rows: UP, AGT, PWR, MEM, CPU, CACHE, its bar, SUB, 2 tile rows, HIT, its bar, BILL = 13; Clawd 4; short graphs RX TX TPS
   const brailleRows = async (room: number) => {
     const ui = await pane(room)
     const n = (await ui.findAll({ type: 'Text' })).filter(t => /^[\u2800-\u28ff]+$/.test(t.text)).length
     await ui.unmount()
     return n
   }
-  expect(await brailleRows(32)).toBe(13) // 15 text + 3 x (label + 3) + (label + 4) = 32
-  expect(await brailleRows(31)).toBe(12) // 3 rows each
-  expect(await brailleRows(30)).toBe(8)
+  expect(await brailleRows(29)).toBe(9) // 17 text + 3 x (label + 3) = 29
+  expect(await brailleRows(28)).toBe(6)
   // a cold main adds its warning row
   await clock.advance(300_000)
-  expect(await brailleRows(33)).toBe(13)
-  expect(await brailleRows(32)).toBe(12)
+  expect(await brailleRows(30)).toBe(9)
+  expect(await brailleRows(29)).toBe(6)
 })
 
 test('the power row and the compaction marks count toward the fit too', async ($, on) => {
@@ -659,11 +683,11 @@ test('the power row and the compaction marks count toward the fit too', async ($
   await $.turn.complete({ ...turn, turnId: 't1' })
   await $.turn.complete({ ...turn, turnId: 't2' }) // 100k to 20k: a compaction mark
   await clock.advance(5000) // the slow pass reads the battery
-  // text rows: UP, AGT, PWR, MEM, CPU, marks, CACHE, bar, SUB, 2 tile rows, BILL = 12; Clawd 4; short RX TX TPS, tall TOK HIT
-  const tight = await pane(37) // 16 + 5 x (label + 3) = 36; either row left uncounted makes TOK and HIT 4 rows (38)
+  // text rows: UP, AGT, PWR, MEM, CPU, marks, CACHE, bar, SUB, 2 tile rows, HIT, bar, BILL = 14; Clawd 4; short RX TX TPS, tall TOK
+  const tight = await pane(34) // 18 + 4 x (label + 3) = 34; any row left uncounted makes TOK 4 rows
   const m = (await tight.findAll({ type: 'Text' })).filter(t => /^[\u2800-\u28ff]+$/.test(t.text)).length
   await tight.unmount()
-  expect(m).toBe(15)
+  expect(m).toBe(12)
 })
 
 test('memory and CPU are readouts under the power row, with no graph of their own', async ($, on) => {
@@ -741,7 +765,8 @@ test('rows cut instead of wrapping while the pane narrows, so no graph doubles i
   await clock.advance(3000)
   const ui = await pane()
   const wide = (await ui.findAll({ type: 'Text' })).filter(t => t.text.length === 60 && /^[\u2800-\u28ff▓░]+$/.test(t.text))
-  expect(wide.length).toBeGreaterThan(9) // three graphs, HIT and the cache bar
+  wide.push((await ui.find({ type: 'Text', text: /^ {60}$/ }))!) // the hit bar before a second request
+  expect(wide.length).toBe(11) // three graphs of 3 rows, the cache bar and the hit bar
   for (const t of wide) expect(String(t.props.wrap)).toMatch(/^truncate/)
   await ui.unmount()
 })

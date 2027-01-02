@@ -3,7 +3,7 @@ import type { AgentInfo, EngineInterface, Register, TurnUsage } from 'claude-cod
 
 import type { Beat, Cache, Cpu, Limit, Loop, Power, Samples } from '../types'
 import { clawd, clawdHeight, clawdRows, FPS, type Show } from './clawd'
-import { AMBER, BLUE, CYAN, DIM, GREEN, MAGENTA, ORANGE, RED } from './colors'
+import { AMBER, BLUE, CYAN, DIM, GREEN, MAGENTA, MOSS, ORANGE, RED } from './colors'
 import { HOLIDAYS, type Holiday, holidayOf } from './holidays'
 
 const PANE = 'sysmon'
@@ -122,6 +122,26 @@ export const drops = (values: number[], cols: number) => {
 export const bar = (pct: number, width: number) => {
   const n = Math.round((Math.min(Math.max(pct, 0), 100) / 100) * width)
   return '▓'.repeat(n) + '░'.repeat(width - n)
+}
+
+const EIGHTHS = ' ▁▂▃▄▅▆▇█'
+
+// The requests that the hit bar shows: as many as fit, without the first, which had no cache to hit yet
+const hitsShown = (hits: number[], cols: number) => hits.slice(1).slice(-cols)
+
+// The cache hits of the latest requests (%) as one row of colored runs, the newest at the right edge: a column each,
+// green up to the share that the cache served and red above it
+export const hitBar = (hits: number[], cols: number) => {
+  const shown = hitsShown(hits, cols)
+  const runs: { text: string; color: string; on?: string }[] = [{ text: ' '.repeat(cols - shown.length), color: MOSS }]
+  for (const hit of shown) {
+    const served = Math.round(hit / 12.5)
+    const column = served === 8 ? { text: '█', color: MOSS } : served ? { text: EIGHTHS[served]!, color: MOSS, on: RED } : { text: '█', color: RED }
+    const run = runs[runs.length - 1]!
+    if (run.color === column.color && run.on === column.on) run.text += column.text
+    else runs.push(column)
+  }
+  return runs.filter(run => run.text)
 }
 
 export const dur = (ms: number) => {
@@ -675,8 +695,19 @@ export const register: Register = on => {
     const billRows = mf || billed ? [row('BILL', billed
       ? `main ${c.misses} (${kTok(c.rewritten)}) :: agents ${c.agentMisses} (${kTok(c.agentRewritten)}) :: rebuilt after a pause`
       : 'no rebuilds after a pause', billed ? RED : GREEN)] : []
-    const tall = Number(s.tokens.length > 0) + Number(!!mainLoop) // TOK and HIT, next to the short RX, TX and TPS
-    const head = 2 + s.limits.length + Number(!!s.power) + Number(s.mem !== null) + Number(!!s.cpu) + Number(showMarks) + cacheRows.length + billRows.length
+    const requests = hitsShown(c.hits, cols)
+    // Labelled from above, as CACHE is: under its countdown, this bar would read as one with it
+    const hitRows = (loop: Loop) => {
+      const missed = requests.length ? ` :: ${requests.filter(hit => hit < 50).length} of ${requests.length} missed` : ''
+      const sizes = ` :: read ${kTok(loop.read)} · write ${kTok(loop.write)}`
+      const value = `${last(c.hits).toFixed(1)}%${missed}`
+      return [
+        row('HIT', value + (!missed || '▌HIT '.length + value.length + sizes.length <= cols ? sizes : ''), GREEN),
+        <Text wrap="truncate-start">{hitBar(c.hits, cols).map(r => <Text color={r.color} {...(r.on ? { backgroundColor: r.on } : {})}>{r.text}</Text>)}</Text>,
+      ]
+    }
+    const tall = Number(s.tokens.length > 0) // TOK, next to the short RX, TX and TPS
+    const head = 2 + s.limits.length + Number(!!s.power) + Number(s.mem !== null) + Number(!!s.cpu) + Number(showMarks) + cacheRows.length + 2 * Number(!!mainLoop) + billRows.length
     // Clawd's rows at the bottom, only where every graph still gets a row of its own; it says the
     // attention lines, which otherwise head the pane
     const height = clawdHeight(showAt(s.now))
@@ -718,7 +749,7 @@ export const register: Register = on => {
           graph('TOK', `${kTok(last(s.tokens))}/${kTok(s.window)} :: ${s.tokens.length} turns`, s.tokens, s.window, ctxColor, rows,
             showMarks ? marks : undefined)}
         {cacheRows}
-        {mainLoop && graph('HIT', `${last(c.hits).toFixed(1)}% :: read ${kTok(mainLoop.read)} · write ${kTok(mainLoop.write)}`, c.hits, 100, MAGENTA, rows)}
+        {mainLoop && hitRows(mainLoop)}
         {billRows}
         {pet && clawdRows(s, shown, cols, showAt(at)).map(runs => (
           <Text wrap="truncate">{runs.map(r => <Text color={r.color} {...(r.on ? { backgroundColor: r.on } : {})}>{r.text}</Text>)}</Text>

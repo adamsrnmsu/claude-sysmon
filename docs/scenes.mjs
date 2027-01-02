@@ -43,11 +43,11 @@ const context = (seed, turns, from, limit) => {
   return Array.from({ length: turns }, () => (n = n > limit ? n / 5 : n + 700 + 3600 * roll())).map(Math.round)
 }
 
-// Cache read share of each request: nothing at first, then nearly all, with a dip where a lot was new, and
-// at the end what main's last request read
+// Cache read share of each request: nothing at first, then nearly all, with a dip where a lot was new, a miss now
+// and then, and at the end what main's last request read
 const hits = (seed, n, loop) => {
   const roll = dice(seed)
-  const xs = Array.from({ length: n - 1 }, (_, i) => (i === 0 ? 0 : roll() < 0.07 ? 55 + 30 * roll() : 94 + 5.5 * roll()))
+  const xs = Array.from({ length: n - 1 }, (_, i) => (i === 0 ? 0 : i % 41 === 40 ? 6 : roll() < 0.07 ? 55 + 30 * roll() : 94 + 5.5 * roll()))
   return [...xs, (loop.read / loop.ctx) * 100]
 }
 
