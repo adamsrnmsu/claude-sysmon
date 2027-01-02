@@ -1,0 +1,93 @@
+name: Bug report
+description: Something in the sysmon pane is wrong, missing or broken
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please update first, because the bug may already be fixed:
+        run `claude plugin update sysmon@claude-sysmon`, then start a new session.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Also say what you expected to see.
+      placeholder: The RX graph disappears when I make the window narrower. I expected it to shrink.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      placeholder: |
+        1. Open the pane with /sysmon in a window 160 columns wide
+        2. Drag the window to about 100 columns
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: Most bugs are easiest to see. Drag an image here, and crop out anything private.
+
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions and window size
+      description: |
+        Run this in the same terminal window, outside Claude Code, and paste what it prints:
+        ```sh
+        claude --version; claude plugin list | grep -A1 sysmon@; sw_vers -productVersion; echo "$(tput cols) columns, $(tput lines) rows"
+        ```
+      render: text
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app
+    attributes:
+      label: Where do you run Claude Code?
+      options:
+        - Terminal (macOS)
+        - iTerm2
+        - Ghostty
+        - WezTerm
+        - kitty
+        - Alacritty
+        - Warp
+        - VS Code or Cursor, in the terminal
+        - VS Code or Cursor, in the Claude panel
+        - Claude desktop app
+        - Something else (say which above)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: place
+    attributes:
+      label: Where is the pane?
+      options:
+        - Beside the conversation
+        - Above the prompt
+        - It does not open
+
+  - type: checkboxes
+    id: setup
+    attributes:
+      label: Does any of this apply?
+      options:
+        - label: I use tmux, screen or Zellij
+        - label: I use SSH
+        - label: I use a light theme
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        If the pane does not open or stops updating, start Claude Code with `claude --debug-file sysmon.log`, make the
+        problem happen, then paste what `grep -i sysmon sysmon.log` prints. Remove anything private, such as folder names.
+      render: text

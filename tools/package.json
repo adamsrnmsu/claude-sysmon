@@ -1,0 +1,15 @@
+{
+  "name": "sysmon-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "npm run metadata && npm run code && npm run markdown",
+    "metadata": "node metadata.mjs",
+    "code": "biome lint --error-on-warnings --config-path=. ..",
+    "markdown": "cd .. && markdownlint-cli2 --config tools/.markdownlint-cli2.jsonc"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "markdownlint-cli2": "0.25.0"
+  }
+}

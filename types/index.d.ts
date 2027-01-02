@@ -1,5 +1,8 @@
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
+// The busy share of every core over the last second, in %, and the 1, 5 and 15 minute load averages
+export type Cpu = { percent: number; load: number[] }
+
 export type Power = { percent: number; state: string; throttled: boolean }
 
 // One model loop's prompt cache (main, or a subagent by id), as its last request left it
@@ -23,13 +26,14 @@ export type Cache = {
 }
 
 export type Samples = {
-  mem: number[]
+  mem: number | null // memory in use, in %; null until vm_stat answers
+  cpu: Cpu | null // null until iostat answers
   rx: number[]
   tx: number[]
   memUsedGb: number
   memTotalGb: number
   tokens: number[]
-  window: number
+  window: number // tokens at which Claude Code compacts; the model's window with auto-compact off
   tps: number[]
   limits: Limit[]
   costUsd: number
@@ -50,6 +54,6 @@ export type Beat = { at: number; running: number; attn: string[]; prompt: string
 
 declare module 'claude-code' {
   interface PluginState {
-    sysmon: { samples: Samples }
+    sysmon: { samples: Shaped<Samples> }
   }
 }

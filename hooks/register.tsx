@@ -1,11 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, TurnUsage } from 'claude-code'
 
-import type { Beat, Cache, Loop, Power, Samples } from '../types'
+import type { Beat, Cache, Cpu, Limit, Loop, Power, Samples } from '../types'
 
 const PANE = 'sysmon'
-const KEEP = 240
+const KEEP = 600 // samples a graph keeps: two a column, so enough to fill 300 columns
 const ROWS = 4 // most text rows per graph; each braille cell is 4 dots tall
+const SHORT = 0.85 // how tall RX, TX and TPS are drawn next to the other graphs, before rounding to whole rows
+const PAPER = '#101010' // the pane's own ground where the theme may be light, since neon on white is unreadable
 const GREEN = '#00ff41'
 const RED = '#ff0033'
 const ORANGE = '#ff8800'
@@ -22,24 +24,49 @@ const DIM = '#8a8a8a'
 const MAIN = 'main'
 const FIVE = 5 * 60_000
 const HOUR = 60 * 60_000
-const STALE = 30 * 60_000 // an agent not heard from this long leaves the record
+const STALE = 30 * 60_000 // the tile of an agent not heard from this long leaves
+const AGENTS = 200 // how many agents the cache record holds, those heard from last
+const FRESH = 20_000 // how long a heartbeat counts, and a reading whose source fails
+const AGAIN = 5_000 // how long after iostat ends it is started again
 const GONE = 10 * 60_000 // a finished agent's tile stays this long after its cache went cold
 const EMPTY_CACHE: Cache = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
 const EMPTY: Samples = {
-  mem: [], rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0,
+  mem: null, cpu: null, rx: [], tx: [], memUsedGb: 0, memTotalGb: 0, tokens: [], window: 0,
   tps: [], limits: [], costUsd: 0, startedAt: 0, now: 0, running: 0, power: null, attn: [], prompt: '',
   sessions: 0, busy: 0, peerRunning: 0, cache: EMPTY_CACHE,
 }
-const samples = atom({ plugin: 'sysmon', key: 'samples' } as const, EMPTY)
+// Change the tag when a field of Samples changes: what an earlier version stored outlives a reload
+const samples = atom({ plugin: 'sysmon', key: 'samples' } as const, EMPTY, { shape: 'samples-1' })
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5H ', seven_day: '7D ', spend_limit: '$$ ' }
 // The engine's notification types that mean the session sits waiting on the person
 const WAITING = new Set(['permission_prompt', 'idle_prompt', 'elicitation_dialog'])
 
-// Activity Monitor's "Memory Used": app (active) + wired + compressed pages
+// What Activity Monitor's "Memory Used" is made of: app memory, wired and compressed. App memory is the
+// anonymous pages (meminfo(1)) without the purgeable ones, which the system can drop; "active" pages would count
+// file caches and miss the memory of idle apps.
 export const parseVmStat = (out: string) => {
   const pageSize = Number(/page size of (\d+)/.exec(out)?.[1] ?? 4096)
   const pages = (label: string) => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1] ?? 0)
-  return (pages('Pages active') + pages('Pages wired down') + pages('Pages occupied by compressor')) * pageSize
+  return (pages('Anonymous pages') - pages('Pages purgeable') + pages('Pages wired down') + pages('Pages occupied by compressor')) * pageSize
+}
+
+// Follows a running iostat: answers the readings that a piece of its output completes, a row (us sy id 1m 5m 15m)
+// for each second.
+export const iostatReader = () => {
+  let rest = ''
+  let isFirst = true // the first row is the average since boot
+  return (text: string): Cpu[] => {
+    const lines = (rest + text).split('\n')
+    rest = lines.pop()!
+    return lines.flatMap(line => {
+      const f = line.trim().split(/\s+/).map(Number)
+      if (f.length !== 6 || !f.every(Number.isFinite)) return [] // its header, which comes back every 20 rows
+      const isSinceBoot = isFirst
+      isFirst = false
+      // A disk that comes or goes forces a row early, and one over no time at all reads 0 0 0
+      return isSinceBoot || f[0]! + f[1]! + f[2]! === 0 ? [] : [{ percent: 100 - f[2]!, load: f.slice(3) }]
+    })
+  }
 }
 
 // Total bytes in/out across every non-loopback interface (one <Link#> row each)
@@ -89,7 +116,7 @@ export const braille = (values: number[], max: number, rows: number, cols: numbe
   return cells.map(row => row.map(b => String.fromCharCode(0x2800 + b)).join(''))
 }
 
-// ▼ under each turn whose context fell by 30% or more (a compaction or a /clear), aligned with braille()
+// ▼ under each turn whose context fell by 30% or more (a compaction; a /clear starts the graph over), aligned with braille()
 export const drops = (values: number[], cols: number) => {
   const pts = values.slice(-cols * 2)
   const offset = cols * 2 - pts.length
@@ -112,10 +139,16 @@ export const dur = (ms: number) => {
     : `${m}m`
 }
 
-// Braille rows per graph: the room left after the text lines, shared out, 0 (the readout alone) to ROWS.
-// Each graph also takes a row for its label. No room given (0): full height.
-export const graphRows = (room: number, text: number, graphs: number) =>
-  room > 0 ? Math.min(ROWS, Math.max(0, Math.floor((room - text) / graphs) - 1)) : ROWS
+// RX, TX and TPS next to a graph of `rows`: a little shorter, never gone before it
+export const shortRows = (rows: number) => Math.round(rows * SHORT)
+
+// Braille rows of a full-height graph: the most, 0 (the readout alone) to ROWS, that fit beside the text
+// rows, each graph with a row for its label. No room given (0): full height.
+export const graphRows = (room: number, text: number, short: number, tall: number) => {
+  let rows = ROWS
+  while (room > 0 && rows > 0 && text + short * (shortRows(rows) + 1) + tall * (rows + 1) > room) rows--
+  return rows
+}
 
 export const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
@@ -123,6 +156,39 @@ export const rate = (bps: number) =>
   bps >= 1 << 20 ? `${(bps / (1 << 20)).toFixed(1)} MB/s`
   : bps >= 1 << 10 ? `${(bps / (1 << 10)).toFixed(1)} KB/s`
   : `${Math.round(bps)} B/s`
+
+// How terminals measure text: by what a person sees as one character, which may be several code points.
+// Emoji, flags included, take two cells; so do CJK, Hangul and fullwidth forms. Marks and joiners take none.
+const SEGMENTS = new Intl.Segmenter()
+const charsOf = (text: string) => Array.from(SEGMENTS.segment(text), s => s.segment)
+const EMOJI = /\p{Emoji_Presentation}|\p{Regional_Indicator}|\ufe0f/u
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]/u
+const NONE = /[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff]/u
+const widthOf = (char: string) =>
+  EMOJI.test(char) ? 2 : [...char].reduce((cells, ch) => cells + (NONE.test(ch) ? 0 : WIDE.test(ch) ? 2 : 1), 0)
+
+// Terminal escape sequences: colors and the like, and links or titles
+// biome-ignore lint/suspicious/noControlCharactersInRegex: they are what it looks for
+const ESCAPE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?)/g
+
+// Text from outside on one row. The engine refuses the whole pane over a single control character.
+const oneLine = (text: string) => text.replace(ESCAPE, '').replace(/[\s\p{Cc}]+/gu, ' ')
+
+// Text padded to `cells` terminal cells
+const pad = (text: string, cells: number) =>
+  text + ' '.repeat(Math.max(0, cells - charsOf(text).reduce((used, char) => used + widthOf(char), 0)))
+
+// Text cut or padded to exactly `cells` terminal cells
+export const fit = (text: string, cells: number) => {
+  let out = ''
+  let used = 0
+  for (const char of charsOf(oneLine(text))) {
+    used += widthOf(char)
+    if (used > cells) break
+    out += char
+  }
+  return pad(out, cells)
+}
 
 const last = (xs: number[]) => xs[xs.length - 1] ?? 0
 
@@ -158,8 +224,10 @@ export const cacheStep = (s: Samples, agentId: string | undefined, at: number, u
   const ctx = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
   const rebuilt = prev !== undefined && since !== undefined && at - since > FIVE && u.cache_read_input_tokens < prev.ctx / 2
   const loop: Loop = { at, ttl: ttlOf(u, prev?.ttl), ctx, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens, done: false }
-  // Agents last heard from more than half an hour ago drop out; main stays
-  const loops = Object.fromEntries(Object.entries({ ...c.loops, [key]: loop }).filter(([k, l]) => k === MAIN || at - l.at < STALE))
+  // Bounded by count, not by age: an agent that comes back after an hour is the one whose rebuild costs
+  const all = Object.entries({ ...c.loops, [key]: loop })
+  const agents = all.filter(([k]) => k !== MAIN).sort(([, a], [, b]) => b.at - a.at).slice(0, AGENTS)
+  const loops = Object.fromEntries([...all.filter(([k]) => k === MAIN), ...agents])
   return {
     ...s,
     cache: key === MAIN
@@ -194,35 +262,77 @@ export const signed = (left: number) => (left < 0 ? `-${clock(-left)}` : clock(l
 
 const TILE = 20
 // Subagent fuses as tiles, most urgent first and the cold ones last; 2 text rows each. A finished agent
-// leaves 10 minutes after its cache went cold.
+// leaves 10 minutes after its cache went cold, any other after half an hour without a request.
 export const tiles = (c: Cache, now: number, cols: number, maxRows = 3) => {
   const shown = Object.entries(c.loops)
-    .filter(([k]) => k !== MAIN)
+    .filter(([k, l]) => k !== MAIN && now - l.at < STALE)
     .map(([k, l]) => ({ label: c.labels[k] || k.slice(0, 8), f: fuse(l, now) }))
     .filter(t => t.f.state !== 'COLD' || t.f.left > -GONE)
     .sort((a, b) => Number(a.f.state === 'COLD') - Number(b.f.state === 'COLD') || a.f.left - b.f.left)
   const per = Math.max(1, Math.floor((cols + 1) / (TILE + 1)))
-  const fit = shown.slice(0, per * maxRows)
+  const drawn = shown.slice(0, per * maxRows)
   const lines: { text: string; color: string }[][] = []
-  for (let i = 0; i < fit.length; i += per) {
-    const row = fit.slice(i, i + per)
-    lines.push(row.map(t => ({ text: `${t.label.slice(0, 13).padEnd(13)} ${t.f.glyph} ${t.f.state.padEnd(5)}`, color: t.f.color })))
-    lines.push(row.map(t => ({ text: `${bar((t.f.left / t.f.ttl) * 100, 12)} ${signed(t.f.left)}`.padEnd(TILE + 1), color: t.f.color })))
+  for (let i = 0; i < drawn.length; i += per) {
+    const row = drawn.slice(i, i + per)
+    // A gap follows each tile but the row's last, where it would overflow the pane
+    const line = (text: (t: (typeof row)[number]) => string) =>
+      lines.push(row.map((t, n) => ({ text: n < row.length - 1 ? pad(text(t), TILE + 1) : text(t), color: t.f.color })))
+    line(t => `${fit(t.label, 13)} ${t.f.glyph} ${t.f.state}`)
+    line(t => `${bar((t.f.left / t.f.ttl) * 100, 12)} ${signed(t.f.left)}`)
   }
   return {
-    lines, total: shown.length, hidden: shown.length - fit.length,
+    lines, total: shown.length, hidden: shown.length - drawn.length,
     count: (...states: string[]) => shown.filter(t => states.includes(t.f.state)).length,
   }
 }
 
 // Every reading past its red line, by key: the pane draws these red and the tick notifies on new ones
 export const alarms = (s: Samples) => [
-  ...(last(s.mem) >= 90 ? ['MEM'] : []),
+  ...(s.mem !== null && s.mem >= 90 ? ['MEM'] : []),
   ...(s.window && last(s.tokens) / s.window >= 0.85 ? ['TOK'] : []),
   ...s.limits.filter(l => l.percentUsed >= 90).map(l => l.kind),
   // Throttled at a full charge (on AC) is drawn blue, not red
   ...(s.power && ((s.power.throttled && s.power.percent < 100) || (s.power.percent <= 15 && s.power.state === 'discharging')) ? ['PWR'] : []),
 ]
+
+// Whether a red reading is there to have recovered. Those of the machine and the account can go missing for a
+// moment, as after a /clear, and are no less red for it; the context really does start over.
+const isKnown = (s: Samples, key: string) =>
+  key === 'MEM' ? s.mem !== null : key === 'PWR' ? s.power !== null : key === 'TOK' || s.limits.some(l => l.kind === key)
+
+const limitsOf = (limits: readonly Limit[]): Limit[] => limits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
+
+// A command's output, empty where it is missing or fails, so one absent tool leaves the other readings standing
+const output = ($: EngineInterface, argv: string[]) => $.process.run(argv).then(r => r.stdout, () => '')
+
+// Whether a waiting agent waits on the person, for a plan's approval. The engine says `waiting` too of an agent
+// held by a subagent of its own, or by a background command, in which case its turn is over.
+const needsPerson = (a: AgentInfo, agents: readonly AgentInfo[]) =>
+  a.status === 'waiting' && a.taskStatus !== 'completed'
+  && !agents.some(c => c.parentId === a.id && (c.status === 'running' || c.status === 'pending' || c.status === 'waiting'))
+
+// A reader that runs once at a time: a tick that finds it still waiting on its command leaves it be
+const single = (read: () => Promise<void>) => {
+  let isRunning = false
+  return async () => {
+    if (isRunning) return
+    isRunning = true
+    try {
+      await read()
+    } finally {
+      isRunning = false
+    }
+  }
+}
+
+// A reading that outlasts a short failure of its source, which reads as undefined
+const lasting = <T,>() => {
+  let kept: { value: T; at: number } | undefined
+  return (value: T | undefined, now: number) => {
+    if (value !== undefined) kept = { value, at: now }
+    return kept && now - kept.at <= FRESH ? kept.value : undefined
+  }
+}
 
 // Background jobs blocked on the person or failed. Reads Claude Code's own job
 // files, which are not a documented interface and may change shape.
@@ -247,20 +357,23 @@ export const peers = async ($: EngineInterface, home: string, me: string, now: n
   for (const f of await $.fs.list(reg)) {
     if (!f.name.endsWith('.json')) continue
     try {
-      sessions.push(JSON.parse(await $.fs.read(`${reg}/${f.name}`)))
+      const s = JSON.parse(await $.fs.read(`${reg}/${f.name}`))
+      if (s?.pid > 0) sessions.push(s)
     } catch {} // read mid-write; the next pass sees it
   }
-  // A crashed process leaves its file behind: keep the sessions whose pid still runs
-  const ps = await $.process.run(['ps', '-o', 'pid=', '-p', sessions.map(s => s.pid).join(',') || '1'])
-  const alive = new Set(ps.stdout.split(/\s+/).filter(Boolean))
-  const live = sessions.filter(s => alive.has(String(s.pid)))
+  // A crashed process leaves its file behind: keep the sessions whose pid still runs. Signal 0 sends nothing and
+  // only checks the pid (kill(2)); those that are gone are named on stderr. ps would read every process on the
+  // machine as soon as it is asked about two.
+  const pids = sessions.map(s => String(s.pid))
+  const gone = new Set(pids.length ? (await $.process.run(['kill', '-0', ...pids])).stderr.match(/\d+/g) : [])
+  const live = sessions.filter(s => !gone.has(String(s.pid)))
   let running = 0
   const attn: string[] = []
   for (const s of live) {
     if (s.sessionId === me) continue
     try {
       const b: Beat = JSON.parse(await $.fs.read(`${home}/.claude/sysmon/${s.sessionId}.json`))
-      if (now - b.at > 20_000) continue // its sysmon stopped, or is a version without heartbeats
+      if (now - b.at > FRESH) continue // its sysmon stopped, or is a version without heartbeats
       const name = s.name ?? s.sessionId.slice(0, 8)
       running += b.running
       if (b.prompt) attn.push(`session ${name} :: ${b.prompt}`)
@@ -359,83 +472,118 @@ let hot = new Set<string>()
 // Every write goes through here, so a reading that crosses its red line notifies once, whatever wrote it
 const put = async ($: EngineInterface, fn: (s: Samples) => Samples): Promise<Samples> => {
   let next = EMPTY
-  // State outlives hot reloads; fill fields an older version of this mod did not store
-  await update($, samples, s => (next = fn({ ...EMPTY, ...s })))
+  await update($, samples, s => (next = fn(s)))
   const now = alarms(next)
   const fresh = now.filter(k => !hot.has(k))
-  hot = new Set(now)
+  hot = new Set([...now, ...[...hot].filter(k => !isKnown(next, k))])
   if (fresh.length) void $.ui.notify(`${fresh.map(k => LIMIT_LABEL[k]?.trim() ?? k).join(', ')} in the red`, { title: 'SYSMON' }).catch(() => undefined)
   return next
 }
 
+// At least a millisecond, so nothing divides by zero
+const secondsSince = (from: number, to: number) => Math.max((to - from) / 1000, 0.001)
+
+const openPane = async ($: EngineInterface, title: string) => {
+  // Only a theme named dark is surely dark: `auto` may follow a light terminal, a custom one may have a light base
+  const theme = (await $.config.list().catch(() => [])).find(row => row.key === 'theme')?.value
+  return $.ui.open({ id: PANE, title, ...(String(theme).startsWith('dark') ? {} : { backgroundColor: PAPER }) })
+}
+
 export const register: Register = on => {
   let prevNet: { rx: number; tx: number; at: number } | undefined
-  let chars = 0 // streamed text and thinking since the last tick
+  let prevAt = 0 // the last sample's time
+  let chars = 0 // streamed text and thinking since the last sample
   let title = '>_ SYSMON'
-  let beat = '' // this session's heartbeat file
+  let home = ''
+
+  const beat = (sessionId: string) => `${home}/.claude/sysmon/${sessionId}.json`
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'sysmon', description: 'Open the live memory and network graphs' })
-    const host = (await $.process.run(['hostname', '-s']).catch(() => undefined))?.stdout.split('\n')[0]?.trim()
-    title = `>_ SYSMON :: ${host || 'localhost'}`
-    void $.ui.open({ id: PANE, title })
-    const home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
-    const me = await $.session.id().catch(() => '')
-    if (home && me) beat = `${home}/.claude/sysmon/${me}.json`
+    await $.command.register({ name: 'sysmon', description: 'Open the live system, network and token graphs', immediate: true })
+    title = `>_ SYSMON :: ${(await output($, ['hostname', '-s'])).split('\n')[0]!.trim() || 'localhost'}`
+    void openPane($, title).catch(() => undefined)
+    home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
 
-    const usage = await $.session.usage().catch(() => undefined)
-    if (usage) {
-      await put($, s => ({
-        ...s,
-        startedAt: usage.startedAt,
-        limits: usage.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
-        costUsd: usage.cost?.usd ?? 0,
-      }))
+    // A /clear or a resume empties $.state and raises no session.start, so the slow pass reads these again
+    const account = async () => {
+      const usage = await $.session.usage().catch(() => undefined)
+      if (usage) await put($, s => ({ ...s, startedAt: usage.startedAt, limits: limitsOf(usage.rateLimits), costUsd: usage.cost?.usd ?? s.costUsd }))
     }
+    await account()
 
-    const total = Number((await $.process.run(['sysctl', '-n', 'hw.memsize'])).stdout.trim())
-    const sample = async () => {
-      const [vm, net] = await Promise.all([
-        $.process.run(['vm_stat']),
-        $.process.run(['netstat', '-ib']),
-      ])
-      const used = parseVmStat(vm.stdout)
-      const now = await $.clock.now()
-      const cur = { ...parseNetstat(net.stdout), at: now }
-      const secs = prevNet ? Math.max((now - prevNet.at) / 1000, 0.001) : 0
-      // A counter that went backwards (interface reset) reads as 0, not a negative spike
-      const rx = prevNet ? Math.max(cur.rx - prevNet.rx, 0) / secs : 0
-      const tx = prevNet ? Math.max(cur.tx - prevNet.tx, 0) / secs : 0
-      const tps = prevNet ? chars / 4 / secs : 0 // ponytail: ~4 chars a token; the stop chunk's usage is exact but lands once per step
-      chars = 0
+    const total = Number(await output($, ['sysctl', '-n', 'hw.memsize']))
+    // Each command on its own, so one that stalls holds up neither the others nor the pane's clock
+    const readMemory = single(async () => {
+      const used = parseVmStat(await output($, ['vm_stat']))
+      if (used && total) await put($, s => ({ ...s, mem: (used / total) * 100, memUsedGb: used / 2 ** 30, memTotalGb: total / 2 ** 30 }))
+    })
+    const readNetwork = single(async () => {
+      // -n: without it netstat asks DNS for the name of every address, which stalls while the network is down
+      const out = await output($, ['netstat', '-ibn'])
+      if (!out) return // no reading, no point: a zero would draw a dip that was not there
+      const cur = { ...parseNetstat(out), at: await $.clock.now() }
+      const prev = prevNet
       prevNet = cur
-      await put($, s => ({
-        ...s,
-        mem: [...s.mem, (used / total) * 100].slice(-KEEP),
-        rx: [...s.rx, rx].slice(-KEEP),
-        tx: [...s.tx, tx].slice(-KEEP),
-        tps: [...s.tps, tps].slice(-KEEP),
-        memUsedGb: used / 2 ** 30,
-        memTotalGb: total / 2 ** 30,
-        now,
-      }))
+      // A counter that went backwards (interface reset) reads as 0, not a negative spike
+      const speed = (way: 'rx' | 'tx') => (prev ? Math.max(cur[way] - prev[way], 0) / secondsSince(prev.at, cur.at) : 0)
+      await put($, s => ({ ...s, rx: [...s.rx, speed('rx')].slice(-KEEP), tx: [...s.tx, speed('tx')].slice(-KEEP) }))
+    })
+    // One iostat for the session: started for each reading, it would watch every other second only. It ends with the
+    // module. -d -C -U: the CPU and the load without the terminal's columns; -n 0: no disks.
+    let cpuAt = 0
+    const watchCpu = async () => {
+      const read = iostatReader()
+      for await (const { stream, text } of $.process.spawn({ argv: ['iostat', '-d', '-C', '-U', '-n', '0', '-w', '1'] })) {
+        const cpu = stream === 'stdout' ? read(text).pop() : undefined
+        if (!cpu) continue
+        cpuAt = await $.clock.now()
+        await put($, s => ({ ...s, cpu }))
+      }
     }
+    void (async () => {
+      for (;;) {
+        await watchCpu().catch(() => undefined)
+        await $.clock.sleep(AGAIN)
+      }
+    })().catch(() => undefined)
+    const second = async () => {
+      const now = await $.clock.now()
+      const tps = prevAt ? chars / 4 / secondsSince(prevAt, now) : 0 // ponytail: ~4 chars a token; the stop chunk's usage is exact but lands once per step
+      chars = 0
+      prevAt = now
+      await put($, s => ({ ...s, tps: [...s.tps, tps].slice(-KEEP), now, cpu: now - cpuAt > FRESH ? null : s.cpu }))
+    }
+    // undefined where pmset fails, null on a Mac without a battery, which is not asked about the thermal state: that
+    // shows on the battery's row only
+    let isThrottled = false
+    const readPower = async () => {
+      const batt = await output($, ['pmset', '-g', 'batt'])
+      const power = parsePmset(batt, '')
+      if (!power) return batt ? null : undefined
+      const therm = await output($, ['pmset', '-g', 'therm'])
+      if (therm) isThrottled = parsePmset(batt, therm)!.throttled
+      return { ...power, throttled: isThrottled }
+    }
+    const lastPower = lasting<Power | null>()
+    const lastPeers = lasting<Awaited<ReturnType<typeof peers>>>()
     // Slower sources, each on its own so one failing leaves the others standing
     const slow = async () => {
       const now = await $.clock.now()
-      const [batt, therm, agents, jobs, others] = await Promise.all([
-        $.process.run(['pmset', '-g', 'batt']).then(r => r.stdout, () => ''),
-        $.process.run(['pmset', '-g', 'therm']).then(r => r.stdout, () => ''),
+      const me = await $.session.id().catch(() => '') // a /clear moves the session to another id
+      await account()
+      const [power, agents, jobs, found] = await Promise.all([
+        readPower(),
         $.agent.list().catch((): AgentInfo[] => []),
         jobAttention($).catch((): string[] => []),
         home ? peers($, home, me, now).catch(() => undefined) : undefined,
       ])
+      const others = lastPeers(found, now)
       const running = agents.filter(a => a.status === 'running' || a.status === 'pending').length
-      const mine = agents.filter(a => a.status === 'waiting' || a.status === 'failed')
+      const mine = agents.filter(a => needsPerson(a, agents) || a.status === 'failed')
         .map(a => `agent ${a.status} :: ${a.name ?? a.description}`)
       const s = await put($, s => ({
         ...s,
-        power: parsePmset(batt, therm),
+        power: lastPower(power, now) ?? null,
         running,
         sessions: others?.sessions ?? 0,
         busy: others?.busy ?? 0,
@@ -443,11 +591,12 @@ export const register: Register = on => {
         attn: [...mine, ...(others?.attn ?? []), ...jobs],
       }))
       const out: Beat = { at: now, running, attn: mine, prompt: s.prompt }
-      if (beat) void $.fs.write(beat, JSON.stringify(out)).catch(() => undefined)
+      if (home && me) void $.fs.write(beat(me), JSON.stringify(out)).catch(() => undefined)
     }
     let tick = 0
     $.clock.every(1000, () => {
-      void sample().catch(() => undefined) // ponytail: a failed sample is skipped silently; surface via $.ui.status if it matters
+      // ponytail: a failed reading is skipped silently; surface via $.ui.status if it matters
+      for (const read of [readMemory, readNetwork, second]) void read().catch(() => undefined)
       if (tick++ % 5 === 0) void slow().catch(() => undefined)
     })
 
@@ -456,7 +605,7 @@ export const register: Register = on => {
 
   // A clean exit takes its heartbeat with it; a crash leaves one that goes stale in 20s
   on('session.end', async ($, e, next) => {
-    if (beat) await $.process.run(['rm', '-f', beat]).catch(() => undefined)
+    if (home) await output($, ['rm', '-f', beat(e.sessionId)])
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -464,7 +613,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     await put($, s => ({
       ...s,
-      limits: e.rateLimits.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt })),
+      limits: limitsOf(e.rateLimits),
       costUsd: e.cost?.usd ?? s.costUsd,
     }))
     return next(e)
@@ -496,13 +645,19 @@ export const register: Register = on => {
     const r = await next(e)
     const id = r.deny === undefined ? r.agentId : undefined
     // ponytail: the last 200 names kept; enough for any run on screen
-    if (id) await put($, s => ({ ...s, cache: { ...s.cache, labels: Object.fromEntries(Object.entries({ ...s.cache.labels, [id]: e.description }).slice(-200)) } }))
+    if (id) await put($, s => ({ ...s, cache: { ...s.cache, labels: Object.fromEntries(Object.entries({ ...s.cache.labels, [id]: e.description }).slice(-AGENTS)) } }))
     return r
   }).catch(($, e, next) => next(e))
 
   // This session waiting on the person: a permission prompt, or idle at the prompt
   on('classic.Notification', async ($, e, next) => {
     if (WAITING.has(e.notification_type)) await put($, s => ({ ...s, prompt: e.message }))
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Answered: the session waits no longer, though its turn may run on for long
+  on('session.state', async ($, e, next) => {
+    if (e.status !== 'waiting') await put($, s => (s.prompt ? { ...s, prompt: '' } : s))
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -515,11 +670,14 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
-      const { context } = await $.session.usage()
+      // What fills up is the room before Claude Code compacts, often far less than the model's window; all of the
+      // window where auto-compact is off. 'summary' estimates here, without a request.
+      const { context } = await $.session.usage({ breakdown: 'summary' })
+      const room = context.breakdown?.autoCompactThreshold ?? context.window
       await put($, s => ({
         ...s,
         tokens: [...s.tokens, context.tokens ?? 0].slice(-KEEP),
-        window: context.window,
+        window: room,
         prompt: '', // a turn that finished is no longer held on a permission prompt
       }))
     } else {
@@ -530,13 +688,16 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'sysmon' }, async $ => {
-    await $.ui.open({ id: PANE, title })
+    await openPane($, title)
     return { text: 'Sysmon online.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const s = { ...EMPTY, ...(await read($, samples)) }
+    const s = await read($, samples)
+    // The graphs and Clawd are made of characters, and the apps draw in a proportional face unless asked. The
+    // terminal needs no asking, and a Claude Code from before the prop refuses the whole pane over it.
+    const mono = e.surface === 'terminal' ? {} : { mono: true }
     const cols = Math.max(10, e.props.bodyColumns || 60)
     const peak = (xs: number[], floor: number) => Math.max(floor, ...xs.slice(-cols * 2))
     const hot = alarms(s)
@@ -549,12 +710,12 @@ export const register: Register = on => {
       </Text>
     )
 
-    if (s.mem.length === 0) return <Text color={GREEN} dimColor>establishing uplink...</Text>
+    if (!s.now) return <Text color={GREEN} dimColor>establishing uplink...</Text>
 
-    const attn = [...(s.prompt ? [`this session :: ${s.prompt}`] : []), ...s.attn]
+    const attn = [...(s.prompt ? [`this session :: ${s.prompt}`] : []), ...s.attn].map(oneLine)
     const shown = attn.length > 2 ? [attn[0]!, `+${attn.length - 2} more :: ${attn[1]}`] : attn
     const up = s.startedAt ? s.now - s.startedAt : 0
-    const burn = up > 60_000 ? ` :: $${(s.costUsd / (up / 3_600_000)).toFixed(2)}/hr` : ''
+    const burn = up > 60_000 ? ` :: ~$${(s.costUsd / (up / 3_600_000)).toFixed(2)}/hr` : ''
     const ctxColor = tint('TOK', '#ffd000')
     const marks = drops(s.tokens, cols)
     const showMarks = s.tokens.length > 0 && marks.includes('▼')
@@ -570,7 +731,7 @@ export const register: Register = on => {
       ...(mf ? [
         row('CACHE', `${mf.glyph} ${mf.state} :: ${!mf.ttl ? `last ${clock(s.now - mainLoop.at)} ago` : mf.state === 'COLD' ? `cold ${clock(-mf.left)}` : `${clock(mf.left)} left`} :: ttl ${ttlTag} :: ${kTok(mainLoop.ctx)}`,
           mf.state === 'WARM' ? CYAN : mf.color),
-        <Text color={mf.color}>{bar(mf.ttl && (mf.left / mf.ttl) * 100, cols)}</Text>,
+        <Text color={mf.color} wrap="truncate">{bar(mf.ttl && (mf.left / mf.ttl) * 100, cols)}</Text>,
         ...(mf.state === 'COLD' ? [<Text color={BLUE} wrap="truncate">{`!! next turn rewrites ${kTok(mainLoop.ctx)} tok`}</Text>] : []),
       ] : []),
       ...(tl.total ? [
@@ -579,41 +740,47 @@ export const register: Register = on => {
       ] : []),
     ]
     const billRows = mf || billed ? [row('BILL', billed
-      ? `rebuilt after a pause :: main ${c.misses} (${kTok(c.rewritten)}) :: agents ${c.agentMisses} (${kTok(c.agentRewritten)})`
+      ? `main ${c.misses} (${kTok(c.rewritten)}) :: agents ${c.agentMisses} (${kTok(c.agentRewritten)}) :: rebuilt after a pause`
       : 'no rebuilds after a pause', billed ? RED : GREEN)] : []
-    const graphs = 4 + Number(s.tokens.length > 0) + Number(!!mainLoop)
-    const head = 2 + s.limits.length + Number(!!s.power) + Number(showMarks) + cacheRows.length + billRows.length
-    // Clawd's 4 rows at the bottom, only where every graph's label still fits; it says the
+    const tall = Number(s.tokens.length > 0) + Number(!!mainLoop) // TOK and HIT, next to the short RX, TX and TPS
+    const head = 2 + s.limits.length + Number(!!s.power) + Number(s.mem !== null) + Number(!!s.cpu) + Number(showMarks) + cacheRows.length + billRows.length
+    // Clawd's 4 rows at the bottom, only where every graph still gets a row of its own; it says the
     // attention lines, which otherwise head the pane
-    const pet = cols >= 24 && (room === 0 || room - head - 4 >= graphs)
-    const rows = graphRows(room, head + (pet ? 4 : shown.length), graphs)
-    // The label reads as a caption under its braille
-    const graph = (label: string, value: string, xs: number[], max: number, color: string, under?: string) => (
+    const pet = cols >= 24 && graphRows(room, head + 4, 3, tall) > 0
+    const rows = graphRows(room, head + (pet ? 4 : shown.length), 3, tall)
+    // The label reads as a caption under its braille. While the pane narrows, a row drawn for the old width
+    // is cut at its oldest end: wrapped, it would double every graph's height until the redraw.
+    const graph = (label: string, value: string, xs: number[], max: number, color: string, height: number, under?: string) => (
       <Box flexDirection="column">
-        {braille(xs, max, rows, cols).map(line => <Text color={color}>{line}</Text>)}
-        {under && <Text color={RED}>{under}</Text>}
+        {braille(xs, max, height, cols).map(line => <Text color={color} wrap="truncate-start">{line}</Text>)}
+        {under && <Text color={RED} wrap="truncate-start">{under}</Text>}
         {row(label, value, color)}
       </Box>
     )
+    // The bar gives up its width first, so a narrow pane still shows the percentage
+    const limit = ({ kind, percentUsed, resetsAt }: Limit) => {
+      const label = LIMIT_LABEL[kind] ?? kind
+      const tail = ` ${percentUsed}%${resetsAt ? ` :: resets ${dur(Date.parse(resetsAt) - s.now)}` : ''}`
+      return row(label, bar(percentUsed, Math.min(20, Math.max(4, cols - label.length - 2 - tail.length))) + tail, tint(kind, '#00ffff'))
+    }
 
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" {...mono}>
         {!pet && shown.map(line => row('ATTN', line, RED))}
-        {row('UP ', `${dur(up)} :: $${s.costUsd.toFixed(2)}${burn}`, GREEN)}
+        {row('UP ', `${dur(up)} :: ~$${s.costUsd.toFixed(2)}${burn}`, GREEN)}
         {row('AGT', `${s.running + s.peerRunning} running${s.sessions ? ` :: ${s.sessions} sessions, ${s.busy} busy` : ''}`, GREEN)}
-        {s.limits.map(l => row(LIMIT_LABEL[l.kind] ?? l.kind,
-          `${bar(l.percentUsed, 20)} ${l.percentUsed}%${l.resetsAt ? ` :: resets ${dur(Date.parse(l.resetsAt) - s.now)}` : ''}`,
-          tint(l.kind, '#00ffff')))}
+        {s.limits.map(limit)}
         {s.power && row('PWR', `${s.power.percent}% ${s.power.state}${s.power.throttled ? ' :: THROTTLED' : ''}`, s.power.throttled && s.power.percent === 100 ? BLUE : tint('PWR', ORANGE))}
-        {graph('MEM', `${last(s.mem).toFixed(0)}% :: ${s.memUsedGb.toFixed(1)}/${s.memTotalGb.toFixed(0)} GB`, s.mem, 100, tint('MEM', GREEN))}
-        {graph('RX ', `${rate(last(s.rx))} :: peak ${rate(peak(s.rx, 1024))}`, s.rx, peak(s.rx, 1024), '#00ffff')}
-        {graph('TX ', `${rate(last(s.tx))} :: peak ${rate(peak(s.tx, 1024))}`, s.tx, peak(s.tx, 1024), '#ff00ff')}
-        {graph('TPS', `~${Math.round(last(s.tps))} tok/s :: peak ~${Math.round(peak(s.tps, 10))}`, s.tps, peak(s.tps, 10), ORANGE)}
+        {s.mem !== null && row('MEM', `${s.mem.toFixed(0)}% :: ${s.memUsedGb.toFixed(1)}/${s.memTotalGb.toFixed(0)} GB`, tint('MEM', GREEN))}
+        {s.cpu && row('CPU', `${s.cpu.percent}% :: load ${s.cpu.load.map(n => n.toFixed(2)).join(' ')}`, GREEN)}
+        {graph('RX ', `${rate(last(s.rx))} :: peak ${rate(peak(s.rx, 1024))}`, s.rx, peak(s.rx, 1024), '#00ffff', shortRows(rows))}
+        {graph('TX ', `${rate(last(s.tx))} :: peak ${rate(peak(s.tx, 1024))}`, s.tx, peak(s.tx, 1024), '#ff00ff', shortRows(rows))}
+        {graph('TPS', `~${Math.round(last(s.tps))} tok/s :: peak ~${Math.round(peak(s.tps, 10))}`, s.tps, peak(s.tps, 10), ORANGE, shortRows(rows))}
         {s.tokens.length > 0 &&
-          graph('TOK', `${kTok(last(s.tokens))}/${kTok(s.window)} :: ${s.tokens.length} turns`, s.tokens, s.window, ctxColor,
+          graph('TOK', `${kTok(last(s.tokens))}/${kTok(s.window)} :: ${s.tokens.length} turns`, s.tokens, s.window, ctxColor, rows,
             showMarks ? marks : undefined)}
         {cacheRows}
-        {mainLoop && graph('HIT', `${last(c.hits).toFixed(1)}% :: read ${kTok(mainLoop.read)} · write ${kTok(mainLoop.write)}`, c.hits, 100, MAGENTA)}
+        {mainLoop && graph('HIT', `${last(c.hits).toFixed(1)}% :: read ${kTok(mainLoop.read)} · write ${kTok(mainLoop.write)}`, c.hits, 100, MAGENTA, rows)}
         {billRows}
         {pet && clawdRows(s, shown, cols).map(runs => (
           <Text wrap="truncate">{runs.map(r => <Text color={r.color}>{r.text}</Text>)}</Text>

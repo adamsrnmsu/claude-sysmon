@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # a release runs these checks first
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    name: Plugin on Claude Code (${{ matrix.claude }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        claude: [minimum, latest] # the oldest version that plugin.json allows, and the newest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Claude Code
+        env:
+          WANTED: ${{ matrix.claude }}
+        run: |
+          if [ "$WANTED" = minimum ]; then WANTED=$(node tools/metadata.mjs --minimum); fi
+          npm install --global "@anthropic-ai/claude-code@$WANTED"
+          claude --version
+      # None of these needs a sign-in
+      - name: Validate the plugin and the marketplace
+        run: claude plugin validate --strict .
+      - name: Check against the plugin directory's rules
+        run: claude plugin validate --profile directory .
+      - name: Test
+        run: claude plugin test .
+      # The README's command, on the commit under test: a pull request's comes from its own fork
+      - name: Install from the marketplace on GitHub
+        env:
+          CLAUDE_CODE_PLUGIN_PREFER_HTTPS: 1 # a runner has no SSH key
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name || github.repository }}#${{ github.event.pull_request.head.sha || github.sha }}
+        # The version comes from that commit too. The checkout is a pull request merged into main, which may be ahead.
+        run: |
+          claude plugin install sysmon --marketplace "$SOURCE"
+          version=$(curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/${SOURCE/\#//}/.claude-plugin/plugin.json" | jq --raw-output .version)
+          claude plugin list --json | jq --exit-status --arg version "$version" \
+            'any(.[]; .id == "sysmon@claude-sysmon" and .version == $version and .enabled)'
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/package-lock.json
+      - run: npm ci --prefix tools
+      - name: Plugin, marketplace, changelog and README agree
+        if: ${{ !cancelled() }}
+        run: npm run metadata --prefix tools
+      - name: Code
+        if: ${{ !cancelled() }}
+        run: npm run code --prefix tools
+      - name: Markdown
+        if: ${{ !cancelled() }}
+        run: npm run markdown --prefix tools
+      - name: Workflows
+        if: ${{ !cancelled() }}
+        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+      - name: Workflow security
+        if: ${{ !cancelled() }}
+        uses: docker://ghcr.io/zizmorcore/zizmor:1.34.0@sha256:7f345fd799c6c70a228d2e32e36cd5cf679fd622bc4431bc9cd8a8c02cda27c3
+        with:
+          args: --offline --min-severity medium .github
