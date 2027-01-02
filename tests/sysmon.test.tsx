@@ -5,8 +5,12 @@ import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, dr
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
 Pages free:                                     4797.
-Pages active:                                     10.
+Pages active:                                     90.
 Pages wired down:                                  5.
+Pages purgeable:                                   2.
+File-backed pages:                                82.
+Anonymous pages:                                  12.
+Pages stored in compressor:                        3.
 Pages occupied by compressor:                      1.`
 
 const NET = `Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
@@ -15,7 +19,7 @@ en0        1500  <Link#6>    02:00:00:00:00:01  3103464     0 4000     834989   
 en0        1500  10.0.0        host.lan         3103464     - 4000     834989     -  900     -
 utun0      1380  <Link#20>                         5     0        100        5     0         50     0`
 
-// iostat -n 0 -w 1 -c 2: the first row is the average since boot, the second the second just gone
+// iostat -d -C -U -n 0 -w 1 -c 2: the first row is the average since boot, the second the second just gone
 const IOSTAT = `      cpu    load average
  us sy id   1m   5m   15m
   3  2 95  2.28 2.37 2.25
@@ -35,7 +39,7 @@ test('parses the CPU load from the last second of iostat, not the average since 
 })
 
 test('parses macOS vm_stat and netstat output', async () => {
-  expect(parseVmStat(VM)).toBe(16 * 4096)
+  expect(parseVmStat(VM)).toBe(16 * 4096) // app memory (anonymous, less purgeable) + wired + compressor; no file caches
   expect(parseNetstat(NET)).toEqual({ rx: 4100, tx: 950 })
   expect(rate(2.5 * 1024 * 1024)).toBe('2.5 MB/s')
   expect(rate(500)).toBe('500 B/s')
@@ -197,12 +201,17 @@ test('sums agents and attention across live sessions from registry and heartbeat
     '/h/.claude/sessions/2.json': { pid: 2, sessionId: 'aaa', name: 'bennu', status: 'busy' },
     '/h/.claude/sessions/3.json': { pid: 3, sessionId: 'bbb', name: 'docs', status: 'idle' },
     '/h/.claude/sessions/9.json': { pid: 9, sessionId: 'dead', name: 'crashed', status: 'busy' },
+    '/h/.claude/sessions/10.json': { sessionId: 'odd', name: 'no pid', status: 'busy' },
+    '/h/.claude/sessions/11.json': null,
     '/h/.claude/sysmon/aaa.json': { at: 0, running: 2, attn: ['agent waiting :: planner'], prompt: 'Claude needs your permission to use Bash' },
     '/h/.claude/sysmon/bbb.json': { at: -60_000, running: 7, attn: [], prompt: '' }, // stale: its sysmon stopped
   }
-  const run = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
-  on('process.run', (_$, e) =>
-    e.argv[0] === 'sysctl' ? run('131072') : e.argv[0] === 'vm_stat' ? run(VM) : e.argv[0] === 'ps' ? run('    1\n    2\n    3\n', 1) : run(NET))
+  const run = (stdout: string, stderr = '') => ({ value: { exitCode: stderr ? 1 : 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+  const asked: (readonly string[])[] = []
+  on('process.run', (_$, e) => {
+    if (e.argv[0] === 'kill') asked.push(e.argv)
+    return e.argv[0] === 'sysctl' ? run('131072') : e.argv[0] === 'vm_stat' ? run(VM) : e.argv[0] === 'kill' ? run('', 'kill: 9: No such process\n') : run(NET)
+  })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true as const } }))
@@ -210,7 +219,7 @@ test('sums agents and attention across live sessions from registry and heartbeat
   on('session.id', () => ({ value: 'me' }))
   on('agent.list', () => ({ value: [agent({ id: 'a1', description: 'scan', type: 'Explore', status: 'running' })] }))
   on('fs.list', (_$, e) => ({
-    value: e.path?.endsWith('sessions') ? ['1', '2', '3', '9'].map(n => ({ name: `${n}.json`, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) : [],
+    value: e.path?.endsWith('sessions') ? ['1', '2', '3', '9', '10', '11'].map(n => ({ name: `${n}.json`, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) : [],
   }))
   on('fs.read', (_$, e) => {
     if (!(e.path in files)) throw new Error('ENOENT')
@@ -227,6 +236,7 @@ test('sums agents and attention across live sessions from registry and heartbeat
   expect(await ui.find({ type: 'Text', text: /< agent waiting :: planner @ bennu/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /crashed|docs/ })).toBeUndefined()
   await ui.unmount()
+  expect(asked).toEqual([['kill', '-0', '1', '2', '3', '9']]) // signal 0 only asks; nothing else may ever be sent
   expect(JSON.parse(written['/h/.claude/sysmon/me.json']!)).toMatchObject({ running: 1, attn: [], prompt: '' })
 })
 
@@ -431,14 +441,21 @@ type Body = Extract<Parameters<typeof test>[1], (...a: never[]) => unknown>
 const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
   const clock = mock.clock(on)
   const out = (argv: readonly string[]) => argv[0] === 'sysctl' ? '131072' : argv[0] === 'vm_stat' ? VM
-    : argv[0] === 'iostat' ? IOSTAT : argv[0] === 'pmset' ? (argv[2] === 'batt' ? '\t80%; discharging; 3:00 remaining' : '\tCPU_Speed_Limit \t= 100') : NET
+    : argv[0] === 'iostat' ? IOSTAT : argv[0] === 'pmset' ? (argv[2] === 'batt' ? power.batt : '\tCPU_Speed_Limit \t= 100')
+    : argv[0] === 'netstat' ? NET.replace(' 4000 ', ` ${4000 + net.bytes} `) : ''
   const ran: (readonly string[])[] = []
+  const power = { batt: '\t80%; discharging; 3:00 remaining' }
+  const net = { bytes: 0, perRead: 0, isDown: false } // received so far, more each second, and whether netstat fails
   const iostat = { asked: 0, held: undefined as Promise<void> | undefined }
   on('process.run', async (_$, e) => {
     ran.push(e.argv)
     if (e.argv[0] === 'iostat') {
       iostat.asked++
       await iostat.held
+    }
+    if (e.argv[0] === 'netstat') {
+      net.bytes += net.perRead
+      if (net.isDown) throw new Error('timed out')
     }
     return { value: { exitCode: 0, stdout: out(e.argv), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -461,7 +478,7 @@ const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
     plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon',
     props: { bodyColumns: 60, ...(bodyRows ? { scroll: { bodyRows } } : {}) } as never,
   })
-  return { clock, rig, step, pane, iostat, ran }
+  return { clock, rig, step, pane, iostat, ran, net, power }
 }
 
 test('draws the cache section from model requests and subagent spawns', async ($, on) => {
@@ -655,6 +672,21 @@ test('tiles line up whatever the label holds, and a row never outgrows the pane'
   const loop = { at: 0, ttl: 300_000, ctx: 1, read: 0, write: 0, done: false }
   const cache = { ...NOCACHE, loops: { a1: loop, a2: loop }, labels: { a1: 'one', a2: 'two' } }
   for (const row of tiles(cache, 1000, 41).lines) expect(row.map(r => r.text).join('').length).toBeLessThanOrEqual(41)
+  // a wide label leaves the next tile where a narrow one does: 21 cells on, its 6 wide characters counted twice
+  const wide = tiles({ ...cache, labels: { a1: '修复登录错误', a2: 'two' } }, 1000, 41).lines[0]!
+  expect(wide.map(r => r.text)).toEqual(['修复登录错误  ▸ RUN  ', 'two           ▸ RUN'])
+})
+
+test('control characters in a detail neither blank the pane nor show', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  const name = '\u001b[1;31merror\u001b[0m: \u001b]8;;https://x.test\u0007build\u001b]8;;\u0007\tfailed\u0000 [x]\n[y]\u009b'
+  on('agent.list', () => ({ value: [agent({ id: 'a1', description: 'x', type: 'Plan', status: 'waiting', name })] }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /< agent waiting :: error: build failed \[x\] \[y\] *$/ })).toBeDefined()
+  await ui.unmount()
+  expect(fit('\u001b[31mred\u001b[0m', 5)).toBe('red  ')
 })
 
 test('a detail with line breaks stays on one row', async ($, on) => {
@@ -679,7 +711,7 @@ test('the pane asks for a monospaced face where the surface has others', async (
   }
 })
 
-test('/sysmon opens the pane mid-turn, on a dark ground under a light theme', async ($, on) => {
+test('/sysmon opens the pane mid-turn, on a dark ground unless the theme is surely dark', async ($, on) => {
   mock.clock(on)
   const commands: unknown[] = []
   const opened: Record<string, unknown>[] = []
@@ -693,10 +725,12 @@ test('/sysmon opens the pane mid-turn, on a dark ground under a light theme', as
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
   expect(commands[0]).toMatchObject({ name: 'sysmon', immediate: true })
   expect(opened[0]).toMatchObject({ id: 'sysmon', backgroundColor: '#101010' })
-  theme = 'dark'
-  expect(await $.command.run({ command: 'sysmon', args: '' } as never)).toMatchObject({ text: 'Sysmon online.' })
-  expect(opened[1]).toMatchObject({ id: 'sysmon' })
-  expect(opened[1]).not.toHaveProperty('backgroundColor') // a dark theme keeps its own
+  // auto may be following a light terminal, and a custom theme may have a light base
+  for (const [value, backgroundColor] of [['dark', undefined], ['dark-ansi', undefined], ['light', '#101010'], ['auto', '#101010'], ['custom:paper', '#101010']] as const) {
+    theme = value
+    expect(await $.command.run({ command: 'sysmon', args: '' } as never)).toMatchObject({ text: 'Sysmon online.' })
+    expect([value, opened[opened.length - 1]!.backgroundColor]).toEqual([value, backgroundColor])
+  }
 })
 
 test('without the macOS tools the pane still draws everything else', async ($, on) => {
@@ -776,4 +810,45 @@ test('after a /clear the heartbeat follows the session to its new id, and the up
   const ui = await pane()
   expect(await ui.find({ type: 'Text', text: /UP.*2m/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('a missed network reading adds no point, so steady traffic shows no dip', async ($, on) => {
+  const { clock, pane, net } = paneRig($, on)
+  net.perRead = 2048
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  net.isDown = true
+  await clock.advance(1000)
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /RX.*2\.0 KB\/s :: peak 2\.0 KB\/s/ })).toBeDefined()
+  net.isDown = false
+  await clock.advance(2000)
+  expect(await ui.find({ type: 'Text', text: /RX.*2\.0 KB\/s :: peak 2\.0 KB\/s/ })).toBeDefined()
+  // the line: up from the first sample, which has nothing to compare with, then flat at the top
+  const top = (await ui.findAll({ type: 'Text', text: /^[\u2800-\u28ff]{60}$/ }))[0]!.text
+  expect(top.replace(/^\u2800+/, '')).toMatch(/^[⢸⡏⠉]{2,3}$/)
+  await ui.unmount()
+})
+
+test('runs each macOS tool with no name lookups and no output the pane does not use', async ($, on) => {
+  const { clock, ran } = paneRig($, on)
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect([...new Set(ran.map(argv => argv.join(' ')))].sort()).toEqual([
+    'hostname -s',
+    'iostat -d -C -U -n 0 -w 1 -c 2', // no terminal or disk columns
+    'netstat -ibn', // without -n, netstat asks DNS for the name of every address
+    'pmset -g batt',
+    'pmset -g therm',
+    'sysctl -n hw.memsize',
+    'vm_stat',
+  ]) // and no `kill`: there is no other session to ask about
+})
+
+test('a Mac without a battery is not asked about its thermal state', async ($, on) => {
+  const { clock, ran, power } = paneRig($, on)
+  power.batt = "Now drawing from 'AC Power'\n"
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(6000)
+  expect(ran.filter(argv => argv[0] === 'pmset').map(argv => argv[2])).toEqual(['batt', 'batt'])
 })

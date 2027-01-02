@@ -44,7 +44,8 @@ transcript from 110 columns. In all other cases, it sits above the prompt.
 - **PWR**: battery charge and state. If macOS limits the CPU, the row adds `THROTTLED`. If
   that happens at a full charge, the row is blue. On a Mac with no battery, the row is
   hidden.
-- **MEM**: memory in use, counted the way Activity Monitor's "Memory Used" is.
+- **MEM**: app, wired and compressed memory, the three parts of "Memory Used" in Activity
+  Monitor. Cached files do not count.
 - **CPU**: the busy share of all cores together over the last second, then the 1, 5 and 15
   minute load averages.
 
@@ -105,7 +106,8 @@ TX and TPS are drawn a little shorter than the rest). Then Clawd leaves, and the
 lines head the pane as red `ATTN` rows instead. Last, the graphs go and every label stays. A
 narrow pane shortens the rate-limit bars and cuts the ends of long rows.
 
-Under a light theme the pane paints its own dark background, so the neon stays readable.
+Unless the theme is one of Claude Code's dark themes, the pane paints its own dark
+background, so the neon stays readable.
 
 ## How often it reads
 
@@ -113,7 +115,8 @@ Under a light theme the pane paints its own dark background, so the neon stays r
 | :- | :- | :- |
 | Memory, network | `vm_stat`, `netstat` | every second |
 | CPU | `iostat`, which watches for a second | about every 2 seconds |
-| Battery, agents, jobs, other sessions | `pmset`, Claude Code | every 5 seconds |
+| Battery | `pmset` | every 5 seconds |
+| Agents, jobs, other sessions | Claude Code, and `kill -0` to see which sessions still run | every 5 seconds |
 | Context tokens | Claude Code | after each turn |
 | Cache and bill | Claude Code | at each model request |
 

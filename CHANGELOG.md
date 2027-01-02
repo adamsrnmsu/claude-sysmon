@@ -10,7 +10,7 @@ This version needs Claude Code 2.1.331 or later.
 ### Added
 
 - A CPU row: the busy share of all cores over the last second, and the load averages.
-- A dark background under light themes, so the neon stays readable.
+- A dark background unless the theme is a dark one, so the neon stays readable.
 - `/sysmon` works while Claude is busy.
 - A documentation page with screenshots.
 - A license: GPL-3.0.
@@ -29,6 +29,10 @@ This version needs Claude Code 2.1.331 or later.
 - A narrow pane shortens the rate-limit bar and keeps its percentage.
 - Wide characters and line breaks in agent names and messages no longer break the layout.
 - After `/clear`, the uptime, cost and limits come back, and other sessions still see this one.
+- A control character in an agent name or message no longer blanks the pane.
+- MEM counts app, wired and compressed memory. It missed the memory of idle apps and counted some file caches.
+- The pane no longer looks up host names every second, which could stall it while the network was down.
+- With several sessions open, checking which ones still run takes far less CPU.
 - The pane works when a macOS tool is missing, and a missed network reading no longer causes a spike.
 
 ## 0.5.3 - 2026-12-07

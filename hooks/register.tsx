@@ -7,7 +7,7 @@ const PANE = 'sysmon'
 const KEEP = 600 // samples a graph keeps: two a column, so enough to fill 300 columns
 const ROWS = 4 // most text rows per graph; each braille cell is 4 dots tall
 const SHORT = 0.85 // how tall RX, TX and TPS are drawn next to the other graphs, before rounding to whole rows
-const PAPER = '#101010' // the pane's own ground under a light theme, where neon on white is unreadable
+const PAPER = '#101010' // the pane's own ground where the theme may be light, since neon on white is unreadable
 const GREEN = '#00ff41'
 const RED = '#ff0033'
 const ORANGE = '#ff8800'
@@ -38,14 +38,16 @@ const LIMIT_LABEL: Record<string, string> = { five_hour: '5H ', seven_day: '7D '
 // The engine's notification types that mean the session sits waiting on the person
 const WAITING = new Set(['permission_prompt', 'idle_prompt', 'elicitation_dialog'])
 
-// Activity Monitor's "Memory Used": app (active) + wired + compressed pages
+// What Activity Monitor's "Memory Used" is made of: app memory, wired and compressed. App memory is the
+// anonymous pages (meminfo(1)) without the purgeable ones, which the system can drop; "active" pages would count
+// file caches and miss the memory of idle apps.
 export const parseVmStat = (out: string) => {
   const pageSize = Number(/page size of (\d+)/.exec(out)?.[1] ?? 4096)
   const pages = (label: string) => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1] ?? 0)
-  return (pages('Pages active') + pages('Pages wired down') + pages('Pages occupied by compressor')) * pageSize
+  return (pages('Anonymous pages') - pages('Pages purgeable') + pages('Pages wired down') + pages('Pages occupied by compressor')) * pageSize
 }
 
-// The last row of `iostat -n 0 -w 1 -c 2` (us sy id 1m 5m 15m): its first is the average since boot
+// The last row of iostat (us sy id 1m 5m 15m): its first is the average since boot
 export const parseIostat = (out: string): Cpu | null => {
   const f = out.trim().split('\n').pop()!.trim().split(/\s+/).map(Number)
   return f.length === 6 && f.every(Number.isFinite) ? { percent: 100 - f[2]!, load: f.slice(3) } : null
@@ -142,19 +144,29 @@ export const rate = (bps: number) =>
 // Characters a terminal draws two cells wide: CJK, Hangul, fullwidth forms and emoji
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Emoji_Presentation}/u
 
-const oneLine = (text: string) => text.replace(/\s+/g, ' ')
+const widthOf = (ch: string) => (WIDE.test(ch) ? 2 : 1)
+
+// Terminal escape sequences: colors and the like, and links or titles
+// biome-ignore lint/suspicious/noControlCharactersInRegex: they are what it looks for
+const ESCAPE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?)/g
+
+// Text from outside on one row. The engine refuses the whole pane over a single control character.
+const oneLine = (text: string) => text.replace(ESCAPE, '').replace(/[\s\p{Cc}]+/gu, ' ')
+
+// Text padded to `cells` terminal cells
+const pad = (text: string, cells: number) =>
+  text + ' '.repeat(Math.max(0, cells - [...text].reduce((used, ch) => used + widthOf(ch), 0)))
 
 // Text cut or padded to exactly `cells` terminal cells
 export const fit = (text: string, cells: number) => {
   let out = ''
   let used = 0
   for (const ch of oneLine(text)) {
-    const width = WIDE.test(ch) ? 2 : 1
-    if (used + width > cells) break
+    used += widthOf(ch)
+    if (used > cells) break
     out += ch
-    used += width
   }
-  return out + ' '.repeat(cells - used)
+  return pad(out, cells)
 }
 
 const last = (xs: number[]) => xs[xs.length - 1] ?? 0
@@ -241,7 +253,7 @@ export const tiles = (c: Cache, now: number, cols: number, maxRows = 3) => {
     const row = drawn.slice(i, i + per)
     // A gap follows each tile but the row's last, where it would overflow the pane
     const line = (text: (t: (typeof row)[number]) => string) =>
-      lines.push(row.map((t, n) => ({ text: n < row.length - 1 ? text(t).padEnd(TILE + 1) : text(t), color: t.f.color })))
+      lines.push(row.map((t, n) => ({ text: n < row.length - 1 ? pad(text(t), TILE + 1) : text(t), color: t.f.color })))
     line(t => `${fit(t.label, 13)} ${t.f.glyph} ${t.f.state}`)
     line(t => `${bar((t.f.left / t.f.ttl) * 100, 12)} ${signed(t.f.left)}`)
   }
@@ -288,13 +300,16 @@ export const peers = async ($: EngineInterface, home: string, me: string, now: n
   for (const f of await $.fs.list(reg)) {
     if (!f.name.endsWith('.json')) continue
     try {
-      sessions.push(JSON.parse(await $.fs.read(`${reg}/${f.name}`)))
+      const s = JSON.parse(await $.fs.read(`${reg}/${f.name}`))
+      if (s?.pid > 0) sessions.push(s)
     } catch {} // read mid-write; the next pass sees it
   }
-  // A crashed process leaves its file behind: keep the sessions whose pid still runs
-  const ps = await $.process.run(['ps', '-o', 'pid=', '-p', sessions.map(s => s.pid).join(',') || '1'])
-  const alive = new Set(ps.stdout.split(/\s+/).filter(Boolean))
-  const live = sessions.filter(s => alive.has(String(s.pid)))
+  // A crashed process leaves its file behind: keep the sessions whose pid still runs. Signal 0 sends nothing and
+  // only checks the pid (kill(2)); those that are gone are named on stderr. ps would read every process on the
+  // machine as soon as it is asked about two.
+  const pids = sessions.map(s => String(s.pid))
+  const gone = new Set(pids.length ? (await $.process.run(['kill', '-0', ...pids])).stderr.match(/\d+/g) : [])
+  const live = sessions.filter(s => !gone.has(String(s.pid)))
   let running = 0
   const attn: string[] = []
   for (const s of live) {
@@ -409,8 +424,9 @@ const put = async ($: EngineInterface, fn: (s: Samples) => Samples): Promise<Sam
 }
 
 const openPane = async ($: EngineInterface, title: string) => {
+  // Only a theme named dark is surely dark: `auto` may follow a light terminal, a custom one may have a light base
   const theme = (await $.config.list().catch(() => [])).find(row => row.key === 'theme')?.value
-  return $.ui.open({ id: PANE, title, ...(String(theme).startsWith('light') ? { backgroundColor: PAPER } : {}) })
+  return $.ui.open({ id: PANE, title, ...(String(theme).startsWith('dark') ? {} : { backgroundColor: PAPER }) })
 }
 
 export const register: Register = on => {
@@ -438,7 +454,8 @@ export const register: Register = on => {
 
     const total = Number(await output($, ['sysctl', '-n', 'hw.memsize']))
     const sample = async () => {
-      const [vm, net] = await Promise.all([output($, ['vm_stat']), output($, ['netstat', '-ib'])])
+      // -n: without it netstat asks DNS for the name of every address, which stalls while the network is down
+      const [vm, net] = await Promise.all([output($, ['vm_stat']), output($, ['netstat', '-ibn'])])
       const now = await $.clock.now()
       const cur = net ? { ...parseNetstat(net), at: now } : undefined
       const since = (at: number) => Math.max((now - at) / 1000, 0.001)
@@ -454,8 +471,8 @@ export const register: Register = on => {
       await put($, s => ({
         ...s,
         ...(used && total ? { mem: (used / total) * 100, memUsedGb: used / 2 ** 30, memTotalGb: total / 2 ** 30 } : {}),
-        rx: [...s.rx, rx].slice(-KEEP),
-        tx: [...s.tx, tx].slice(-KEEP),
+        // No reading, no point: a zero would draw a dip that was not there
+        ...(cur ? { rx: [...s.rx, rx].slice(-KEEP), tx: [...s.tx, tx].slice(-KEEP) } : {}),
         tps: [...s.tps, tps].slice(-KEEP),
         now,
       }))
@@ -464,18 +481,23 @@ export const register: Register = on => {
     const readCpu = async () => {
       if (isReadingCpu) return
       isReadingCpu = true
-      const cpu = parseIostat(await output($, ['iostat', '-n', '0', '-w', '1', '-c', '2']))
+      // -d -C -U: the CPU and the load without the terminal's columns; -n 0: no disks
+      const cpu = parseIostat(await output($, ['iostat', '-d', '-C', '-U', '-n', '0', '-w', '1', '-c', '2']))
       isReadingCpu = false
       if (cpu) await put($, s => ({ ...s, cpu }))
+    }
+    // The thermal state shows on the battery's row only, so a Mac without a battery is not asked for it
+    const readPower = async () => {
+      const batt = await output($, ['pmset', '-g', 'batt'])
+      return parsePmset(batt, '') && parsePmset(batt, await output($, ['pmset', '-g', 'therm']))
     }
     // Slower sources, each on its own so one failing leaves the others standing
     const slow = async () => {
       const now = await $.clock.now()
       const me = await $.session.id().catch(() => '') // a /clear moves the session to another id
       await account()
-      const [batt, therm, agents, jobs, others] = await Promise.all([
-        output($, ['pmset', '-g', 'batt']),
-        output($, ['pmset', '-g', 'therm']),
+      const [power, agents, jobs, others] = await Promise.all([
+        readPower(),
         $.agent.list().catch((): AgentInfo[] => []),
         jobAttention($).catch((): string[] => []),
         home ? peers($, home, me, now).catch(() => undefined) : undefined,
@@ -485,7 +507,7 @@ export const register: Register = on => {
         .map(a => `agent ${a.status} :: ${a.name ?? a.description}`)
       const s = await put($, s => ({
         ...s,
-        power: parsePmset(batt, therm),
+        power,
         running,
         sessions: others?.sessions ?? 0,
         busy: others?.busy ?? 0,
