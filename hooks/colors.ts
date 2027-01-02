@@ -6,5 +6,6 @@ export const BLUE = '#4da6ff'
 export const CYAN = '#00ffff'
 export const MAGENTA = '#ff00ff'
 export const AMBER = '#ffd000'
+export const CLAY = '#d97757' // Clawd, and what Clawd says
 export const PINK = '#ff79c6'
 export const DIM = '#8a8a8a'

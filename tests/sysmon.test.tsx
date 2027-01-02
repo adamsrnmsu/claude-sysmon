@@ -788,6 +788,24 @@ test('a narrow pane shrinks the limit bar and keeps the percentage in view', asy
   }
 })
 
+test('an attention line keeps its color where Clawd has no room to say it, since red means a red reading', async ($, on) => {
+  const { clock } = paneRig($, on, PLAIN)
+  on('agent.list', () => ({ value: [agent({ id: 'a1', description: 'build', type: 'Plan', status: 'failed' })] }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const colors = async (bodyColumns: number, bodyRows: number, isRow: boolean) => {
+    const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: { bodyColumns, scroll: { bodyRows } } as never })
+    const texts = await ui.findAll({ type: 'Text' })
+    expect([bodyColumns, bodyRows, texts.some(t => t.text === '▌ATTN ')]).toEqual([bodyColumns, bodyRows, isRow])
+    const found = texts.filter(t => t.props.color && /agent failed|▌ATTN/.test(t.text)).map(t => t.props.color)
+    await ui.unmount()
+    return [...new Set(found)]
+  }
+  expect(await colors(24, 40, false)).toEqual(['#d97757']) // Clawd says it
+  expect(await colors(23, 40, true)).toEqual(['#d97757']) // too narrow for Clawd
+  expect(await colors(60, 12, true)).toEqual(['#d97757']) // too short
+})
+
 test('in a short pane the graphs outlast Clawd', async ($, on) => {
   const { clock, pane } = paneRig($, on, PLAIN)
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })

@@ -3,7 +3,7 @@ import type { AgentInfo, EngineInterface, Register, TurnUsage } from 'claude-cod
 
 import type { Beat, Cache, Cpu, Limit, Loop, Power, Samples } from '../types'
 import { clawd, clawdHeight, clawdRows, FPS, type Show } from './clawd'
-import { AMBER, BLUE, CYAN, DIM, GREEN, MAGENTA, MOSS, ORANGE, RED } from './colors'
+import { AMBER, BLUE, CLAY, CYAN, DIM, GREEN, MAGENTA, MOSS, ORANGE, RED } from './colors'
 import { HOLIDAYS, type Holiday, holidayOf } from './holidays'
 
 const PANE = 'sysmon'
@@ -659,7 +659,7 @@ export const register: Register = on => {
     const row = (label: string, value: string, color: string) => (
       <Text wrap="truncate">
         <Text color={color} bold>{`▌${label} `}</Text>
-        <Text color={color === RED || color === BLUE ? color : GREEN}>{value}</Text>
+        <Text color={color === RED || color === BLUE || color === CLAY ? color : GREEN}>{value}</Text>
       </Text>
     )
 
@@ -735,7 +735,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" {...mono}>
-        {!pet && shown.map(line => row('ATTN', line, RED))}
+        {!pet && shown.map(line => row('ATTN', line, CLAY))}
         {row('UP ', `${dur(up)} :: ~$${s.costUsd.toFixed(2)}${burn}`, GREEN)}
         {row('AGT', `${s.running + s.peerRunning} running${s.sessions ? ` :: ${s.sessions} sessions, ${s.busy} busy` : ''}`, GREEN)}
         {s.limits.map(limit)}

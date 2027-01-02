@@ -143,8 +143,8 @@ In a terminal, Clawd moves 4 times a second. In the apps, Clawd moves once a sec
 
 The pane fits itself to the room it gets. The graphs shrink first, from 4 rows down to 1 (RX,
 TX and TPS are drawn a little shorter than the rest). Then Clawd leaves, and the attention
-lines head the pane as red `ATTN` rows instead. Last, the graphs go and every label stays. A
-narrow pane shortens the rate-limit bars and cuts the ends of long rows.
+lines head the pane as `ATTN` rows instead, in Clawd's color. Last, the graphs go and every
+label stays. A narrow pane shortens the rate-limit bars and cuts the ends of long rows.
 
 Unless the theme is one of Claude Code's dark themes, the pane paints its own dark
 background, so the neon stays readable.

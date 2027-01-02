@@ -11,6 +11,10 @@ Each version of sysmon, newest first. Installed copies update with
   was a graph, which sat at the top and hid the misses. The label counts them.
 - HIT takes 2 rows, where the graph took up to 5. The other graphs get the room.
 
+### Fixed
+
+- In a small pane, the lines about what waits on you no longer turn red. Red means that a reading crossed its limit.
+
 ## 0.7.0 - 2027-01-01
 
 ### Added
