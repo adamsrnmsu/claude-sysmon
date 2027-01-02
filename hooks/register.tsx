@@ -27,6 +27,7 @@ const HOUR = 60 * 60_000
 const STALE = 30 * 60_000 // the tile of an agent not heard from this long leaves
 const AGENTS = 200 // how many agents the cache record holds, those heard from last
 const FRESH = 20_000 // how long a heartbeat counts, and a reading whose source fails
+const AGAIN = 5_000 // how long after iostat ends it is started again
 const GONE = 10 * 60_000 // a finished agent's tile stays this long after its cache went cold
 const EMPTY_CACHE: Cache = { loops: {}, labels: {}, hits: [], misses: 0, rewritten: 0, agentMisses: 0, agentRewritten: 0 }
 const EMPTY: Samples = {
@@ -49,10 +50,23 @@ export const parseVmStat = (out: string) => {
   return (pages('Anonymous pages') - pages('Pages purgeable') + pages('Pages wired down') + pages('Pages occupied by compressor')) * pageSize
 }
 
-// The last row of iostat (us sy id 1m 5m 15m): its first is the average since boot
-export const parseIostat = (out: string): Cpu | null => {
-  const f = out.trim().split('\n').pop()!.trim().split(/\s+/).map(Number)
-  return f.length === 6 && f.every(Number.isFinite) ? { percent: 100 - f[2]!, load: f.slice(3) } : null
+// Follows a running iostat: answers the readings that a piece of its output completes, a row (us sy id 1m 5m 15m)
+// for each second.
+export const iostatReader = () => {
+  let rest = ''
+  let isFirst = true // the first row is the average since boot
+  return (text: string): Cpu[] => {
+    const lines = (rest + text).split('\n')
+    rest = lines.pop()!
+    return lines.flatMap(line => {
+      const f = line.trim().split(/\s+/).map(Number)
+      if (f.length !== 6 || !f.every(Number.isFinite)) return [] // its header, which comes back every 20 rows
+      const isSinceBoot = isFirst
+      isFirst = false
+      // A disk that comes or goes forces a row early, and one over no time at all reads 0 0 0
+      return isSinceBoot || f[0]! + f[1]! + f[2]! === 0 ? [] : [{ percent: 100 - f[2]!, load: f.slice(3) }]
+    })
+  }
 }
 
 // Total bytes in/out across every non-loopback interface (one <Link#> row each)
@@ -514,18 +528,30 @@ export const register: Register = on => {
       const speed = (way: 'rx' | 'tx') => (prev ? Math.max(cur[way] - prev[way], 0) / secondsSince(prev.at, cur.at) : 0)
       await put($, s => ({ ...s, rx: [...s.rx, speed('rx')].slice(-KEEP), tx: [...s.tx, speed('tx')].slice(-KEEP) }))
     })
-    const readCpu = single(async () => {
-      // It watches for a second before it answers. -d -C -U: the CPU and the load without the terminal's columns;
-      // -n 0: no disks
-      const cpu = parseIostat(await output($, ['iostat', '-d', '-C', '-U', '-n', '0', '-w', '1', '-c', '2']))
-      if (cpu) await put($, s => ({ ...s, cpu }))
-    })
+    // One iostat for the session: started for each reading, it would watch every other second only. It ends with the
+    // module. -d -C -U: the CPU and the load without the terminal's columns; -n 0: no disks.
+    let cpuAt = 0
+    const watchCpu = async () => {
+      const read = iostatReader()
+      for await (const { stream, text } of $.process.spawn({ argv: ['iostat', '-d', '-C', '-U', '-n', '0', '-w', '1'] })) {
+        const cpu = stream === 'stdout' ? read(text).pop() : undefined
+        if (!cpu) continue
+        cpuAt = await $.clock.now()
+        await put($, s => ({ ...s, cpu }))
+      }
+    }
+    void (async () => {
+      for (;;) {
+        await watchCpu().catch(() => undefined)
+        await $.clock.sleep(AGAIN)
+      }
+    })().catch(() => undefined)
     const second = async () => {
       const now = await $.clock.now()
       const tps = prevAt ? chars / 4 / secondsSince(prevAt, now) : 0 // ponytail: ~4 chars a token; the stop chunk's usage is exact but lands once per step
       chars = 0
       prevAt = now
-      await put($, s => ({ ...s, tps: [...s.tps, tps].slice(-KEEP), now }))
+      await put($, s => ({ ...s, tps: [...s.tps, tps].slice(-KEEP), now, cpu: now - cpuAt > FRESH ? null : s.cpu }))
     }
     // undefined where pmset fails, null on a Mac without a battery, which is not asked about the thermal state: that
     // shows on the battery's row only
@@ -570,7 +596,7 @@ export const register: Register = on => {
     let tick = 0
     $.clock.every(1000, () => {
       // ponytail: a failed reading is skipped silently; surface via $.ui.status if it matters
-      for (const read of [readMemory, readNetwork, readCpu, second]) void read().catch(() => undefined)
+      for (const read of [readMemory, readNetwork, second]) void read().catch(() => undefined)
       if (tick++ % 5 === 0) void slow().catch(() => undefined)
     })
 
@@ -644,11 +670,14 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
-      const { context } = await $.session.usage()
+      // What fills up is the room before Claude Code compacts, often far less than the model's window; all of the
+      // window where auto-compact is off. 'summary' estimates here, without a request.
+      const { context } = await $.session.usage({ breakdown: 'summary' })
+      const room = context.breakdown?.autoCompactThreshold ?? context.window
       await put($, s => ({
         ...s,
         tokens: [...s.tokens, context.tokens ?? 0].slice(-KEEP),
-        window: context.window,
+        window: room,
         prompt: '', // a turn that finished is no longer held on a permission prompt
       }))
     } else {

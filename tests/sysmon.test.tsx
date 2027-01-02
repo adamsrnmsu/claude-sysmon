@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 
-import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fit, fuse, graphRows, parseIostat, parseNetstat, parsePmset, parseVmStat, rate, shift, shortRows, signed, tiles, ttlOf } from '../hooks/register'
+import { alarms, bar, braille, cacheSend, cacheStep, clawd, clawdRows, clock, drops, dur, fit, fuse, graphRows, iostatReader, parseNetstat, parsePmset, parseVmStat, rate, shift, shortRows, signed, tiles, ttlOf } from '../hooks/register'
 
 const VM = `Mach Virtual Memory Statistics: (page size of 4096 bytes)
 Pages free:                                     4797.
@@ -19,7 +19,7 @@ en0        1500  <Link#6>    02:00:00:00:00:01  3103464     0 4000     834989   
 en0        1500  10.0.0        host.lan         3103464     - 4000     834989     -  900     -
 utun0      1380  <Link#20>                         5     0        100        5     0         50     0`
 
-// iostat -d -C -U -n 0 -w 1 -c 2: the first row is the average since boot, the second the second just gone
+// iostat -d -C -U -n 0 -w 1 as it starts: the first row is the average since boot, the second the second just gone
 const IOSTAT = `      cpu    load average
  us sy id   1m   5m   15m
   3  2 95  2.28 2.37 2.25
@@ -30,12 +30,35 @@ const IOSTAT = `      cpu    load average
 const agent = (a: Pick<AgentInfo, 'id' | 'description' | 'type' | 'status'> & Partial<AgentInfo>): AgentInfo =>
   ({ kind: 'local_agent', taskStatus: 'running', label: a.description, startTime: 0, cwd: '/tmp', tokenCount: 0, tokenSamples: [], hasRow: true, ...a })
 
-test('parses the CPU load from the last second of iostat, not the average since boot', async () => {
-  expect(parseIostat(IOSTAT)).toEqual({ percent: 42, load: [2.42, 2.4, 2.26] })
-  expect(parseIostat('100  0  0  15.01 9.00 4.00\n')).toEqual({ percent: 100, load: [15.01, 9, 4] })
-  expect(parseIostat('')).toBeNull() // no iostat here
-  expect(parseIostat('iostat: sysctl(kern.boottime) failed: Operation not permitted')).toBeNull()
-  expect(parseIostat(' us sy id   1m   5m   15m')).toBeNull() // cut off after its header
+test('reads the CPU load from a running iostat, whatever pieces its output comes in', () => {
+  // two minutes of it: the header comes back every 20 rows, and 100 takes a column more
+  const rows = Array.from({ length: 120 }, (_, i) => [i % 7, i % 11, 100 - (i % 7) - (i % 11)])
+  rows[50] = [100, 0, 0]
+  rows[51] = [0, 0, 100]
+  const line = (r: number[]) => `${r.map(n => String(n).padStart(n === 100 ? 4 : 3)).join('')}  12.50 103.07 9.00\n`
+  const text = rows.map((r, i) => (i % 20 ? '' : '      cpu    load average\n us sy id   1m   5m   15m\n') + line(r)).join('')
+  const all = rows.slice(1).map(r => ({ percent: 100 - r[2]!, load: [12.5, 103.07, 9] })) // all but the average since boot
+  expect(iostatReader()(text)).toEqual(all)
+  for (const size of [1, 2, 7, 64, 1000]) {
+    const read = iostatReader()
+    const got = Array.from({ length: Math.ceil(text.length / size) }, (_, i) => read(text.slice(i * size, (i + 1) * size))).flat()
+    expect([size, got]).toEqual([size, all])
+  }
+  for (let cut = 0; cut <= 400; cut++) {
+    const read = iostatReader()
+    expect([cut, [...read(text.slice(0, cut)), ...read(text.slice(cut, 400))]]).toEqual([cut, iostatReader()(text.slice(0, 400))])
+  }
+  // a row that is not finished waits for its end
+  const read = iostatReader()
+  expect(read(IOSTAT)).toEqual([{ percent: 42, load: [2.42, 2.4, 2.26] }])
+  expect(read('  1  2 9')).toEqual([])
+  expect(read('7  1.00 1.00 1.00\n')).toEqual([{ percent: 3, load: [1, 1, 1] }])
+  // a disk that comes or goes forces a row early: over no time at all it reads 0 0 0, which is not a busy CPU
+  expect(read('  0  0  0  1.00 1.00 1.00\n')).toEqual([])
+  // another iostat, another system, or none
+  const terminal = '   0   12  3  2 95  1.00 1.00 1.00\n' // with the terminal's columns, which are not asked for
+  for (const other of ['', '\n\n', terminal + terminal, 'iostat: illegal option -- C\nusage: iostat [-d]\n', 'avg-cpu:  %user   %nice %system %iowait  %steal   %idle\n           1.00    0.00    1.00    0.00    0.00   98.00\n'])
+    expect(iostatReader()(`${IOSTAT.split('\n').slice(0, 2).join('\n')}\n${other}`)).toEqual([])
 })
 
 test('parses macOS vm_stat and netstat output', async () => {
@@ -107,6 +130,45 @@ test('records context tokens after each main-thread turn', async ($, on) => {
   await $.turn.complete({ ...turn, turnId: 'sub', agentId: 'a1' }) // a subagent's turn adds no point
   const ui = await $.ui.mount({ plugin: 'sysmon', surface: 'terminal', component: 'Pane', requestId: 'sysmon', props: {} as never })
   expect(await ui.find({ type: 'Text', text: /TOK.*80\.0k\/200\.0k :: 2 turns/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the context is measured against the point where Claude Code compacts it', async ($, on) => {
+  const { clock, pane } = paneRig($, on)
+  const notes: string[] = []
+  on('ui.notify', (_$, e) => (notes.push(e.text), { value: { isSent: true as const, channel: 'terminal_bell' } }))
+  let tokens = 0
+  // a 1M model that compacts at 367k, as 2.1.358 reports it
+  let breakdown: object | undefined = { rawMaxTokens: 400_000, isAutoCompactEnabled: true, autoCompactThreshold: 367_000 }
+  const asked: unknown[] = []
+  on('session.usage', (_$, e) => {
+    asked.push(e.breakdown)
+    return { value: { startedAt: 0, rateLimits: [], context: { tokens, window: 1_000_000, ...(e.breakdown ? { breakdown } : {}) } } } as never
+  })
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const turn = async (n: number) => {
+    tokens = n
+    await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer', turnId: `t${n}` })
+  }
+  const ui = await pane()
+  await turn(311_000)
+  expect(await ui.find({ type: 'Text', text: /TOK 311\.0k\/367\.0k/ })).toBeDefined()
+  expect(notes).toEqual([])
+  await turn(312_000) // 85% of the way there
+  expect(notes).toEqual(['TOK in the red'])
+  // auto-compact off: the whole window counts
+  breakdown = { rawMaxTokens: 1_000_000, isAutoCompactEnabled: false } // which has no threshold then
+  await turn(849_000)
+  expect(await ui.find({ type: 'Text', text: /TOK 849\.0k\/1000\.0k/ })).toBeDefined()
+  expect(notes).toHaveLength(1)
+  await turn(850_000)
+  expect(notes).toHaveLength(2)
+  // no breakdown to be had: the model's window
+  breakdown = undefined
+  await turn(10_000)
+  expect(await ui.find({ type: 'Text', text: /TOK 10\.0k\/1000\.0k/ })).toBeDefined()
+  expect(new Set(asked)).toEqual(new Set([undefined, 'summary'])) // estimated here; 'full' would ask the API
   await ui.unmount()
 })
 
@@ -451,19 +513,31 @@ type Body = Extract<Parameters<typeof test>[1], (...a: never[]) => unknown>
 const paneRig = ($: Parameters<Body>[0], on: Parameters<Body>[1]) => {
   const clock = mock.clock(on)
   const out = (argv: readonly string[]) => argv[0] === 'sysctl' ? '131072' : argv[0] === 'vm_stat' ? VM
-    : argv[0] === 'iostat' ? IOSTAT : argv[0] === 'pmset' ? (argv[2] === 'batt' ? power.batt : power.therm)
+    : argv[0] === 'pmset' ? (argv[2] === 'batt' ? power.batt : power.therm)
     : argv[0] === 'netstat' ? NET.replace(' 4000 ', ` ${4000 + net.bytes} `) : ''
   const ran: (readonly string[])[] = []
   const power = { batt: '\t80%; discharging; 3:00 remaining', therm: '\tCPU_Speed_Limit \t= 100' }
   // received so far, more at each read, whether netstat fails, and what it waits for
   const net = { bytes: 0, perRead: 0, isDown: false, held: undefined as Promise<void> | undefined }
-  const iostat = { asked: 0, held: undefined as Promise<void> | undefined }
+  // iostat: what it was started with, and the way to have it write, or end. It runs on only where a test asks: with a
+  // stream open, the test clock takes ten times as long for every second.
+  const iostat = { starts: [] as string[], isMissing: false, runsOn: false, write: (_text: string, _stream?: 'stderr') => {}, end: () => {} }
+  on('process.spawn', async function* (_$, e) {
+    iostat.starts.push(e.argv.join(' '))
+    if (iostat.isMissing) throw new Error('ENOENT')
+    const waiting: ({ stream: 'stdout' | 'stderr'; text: string } | null)[] = [{ stream: 'stdout', text: IOSTAT }]
+    let wake = () => {}
+    iostat.write = (text, stream = 'stdout' as never) => (waiting.push({ stream, text }), wake())
+    iostat.end = () => (waiting.push(null), wake())
+    for (;;) {
+      const piece = waiting.shift()
+      if (piece === null || (piece === undefined && !iostat.runsOn)) return { value: { code: 0, signal: null } }
+      if (piece === undefined) await new Promise<void>(resolve => (wake = resolve))
+      else yield piece
+    }
+  })
   on('process.run', async (_$, e) => {
     ran.push(e.argv)
-    if (e.argv[0] === 'iostat') {
-      iostat.asked++
-      await iostat.held
-    }
     if (e.argv[0] === 'netstat') {
       net.bytes += net.perRead
       await net.held
@@ -606,16 +680,59 @@ test('memory and CPU are readouts under the power row, with no graph of their ow
   await ui.unmount()
 })
 
-test('a CPU reading that takes longer than a tick is not started twice', async ($, on) => {
-  const { clock, iostat } = paneRig($, on)
-  let answer = () => {}
-  iostat.held = new Promise(resolve => (answer = resolve))
+test('one iostat runs for the session, and the pane shows each second it reports', async ($, on) => {
+  const { clock, pane, iostat, ran } = paneRig($, on)
+  iostat.runsOn = true
   await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
-  await clock.advance(5000)
-  expect(iostat.asked).toBe(1)
-  answer()
+  await clock.advance(1000)
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /CPU 42% :: load 2\.42 2\.40 2\.26/ })).toBeDefined()
+  for (const busy of [7, 100, 63]) {
+    iostat.write(`  ${busy}  0 ${100 - busy}  1.00 2.00 3.00\n`)
+    await clock.advance(1000)
+    expect(await ui.find({ type: 'Text', text: new RegExp(`CPU ${busy}% :: load 1\\.00 2\\.00 3\\.00`) })).toBeDefined()
+  }
+  iostat.write('  8  0 92  1.00 1.00 1.00\n  9  0 91  1.00 1.00 1.00\n') // two at once, as after a stall: the latest counts
+  iostat.write('  1  0 99  1.00 1.00 1.00\n', 'stderr') // and what it complains about does not
+  await clock.advance(1000)
+  expect(await ui.find({ type: 'Text', text: /CPU 9%/ })).toBeDefined()
+  await clock.advance(15_000)
+  expect(iostat.starts).toEqual(['iostat -d -C -U -n 0 -w 1']) // no terminal or disk columns
+  expect(ran.some(argv => argv[0] === 'iostat')).toBe(false)
+  await ui.unmount()
+})
+
+test('an iostat that ends is started again, and a reading that grows old leaves the pane', async ($, on) => {
+  const { clock, pane, iostat } = paneRig($, on)
+  iostat.runsOn = true
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const ui = await pane()
+  const cpu = () => ui.find({ type: 'Text', text: /▌CPU/ })
+  iostat.write('  9  0 91  1.00 1.00 1.00\n')
+  await clock.advance(1000)
+  iostat.end()
+  await clock.advance(4000)
+  expect(iostat.starts).toHaveLength(1) // not at once: one that cannot run would be started over and over
+  expect(await ui.find({ type: 'Text', text: /CPU 9%/ })).toBeDefined() // the last reading bridges the gap
+  await clock.advance(1000)
+  expect(iostat.starts).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: /CPU 42%/ })).toBeDefined() // and again not the average since boot
+  // one that hangs: 20 seconds later its last word is too old to show
+  await clock.advance(20_000)
+  expect(await cpu()).toBeDefined()
   await clock.advance(2000)
-  expect(iostat.asked).toBeGreaterThan(1) // asked again once it answered
+  expect(await cpu()).toBeUndefined()
+  iostat.write('  5  0 95  1.00 1.00 1.00\n')
+  await clock.advance(1000)
+  expect(await ui.find({ type: 'Text', text: /CPU 5%/ })).toBeDefined()
+  // gone for good: tried every 5 seconds
+  iostat.isMissing = true
+  iostat.end()
+  await clock.advance(30_000)
+  expect(iostat.starts.length).toBe(2 + 6)
+  expect(await cpu()).toBeUndefined()
+  await ui.unmount()
 })
 
 test('rows cut instead of wrapping while the pane narrows, so no graph doubles in height mid-resize', async ($, on) => {
@@ -858,7 +975,6 @@ test('runs each macOS tool with no name lookups and no output the pane does not 
   await clock.advance(1000)
   expect([...new Set(ran.map(argv => argv.join(' ')))].sort()).toEqual([
     'hostname -s',
-    'iostat -d -C -U -n 0 -w 1 -c 2', // no terminal or disk columns
     'netstat -ibn', // without -n, netstat asks DNS for the name of every address
     'pmset -g batt',
     'pmset -g therm',

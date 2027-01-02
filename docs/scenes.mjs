@@ -55,7 +55,7 @@ const sample = (now, rest) => ({
   now, startedAt: now - 134 * MIN, costUsd: 6.42,
   mem: 61.3, memUsedGb: 19.6, memTotalGb: 32, cpu: { percent: 23, load: [3.12, 2.87, 2.54] },
   rx: traffic(11, 9 * KB, 2.6 * MB), tx: traffic(29, 4 * KB, 310 * KB), tps: speed(7, 6),
-  tokens: [], window: 200_000,
+  tokens: [], window: 167_000,
   limits: [
     { kind: 'five_hour', percentUsed: 42, resetsAt: new Date(now + 108 * MIN).toISOString() },
     { kind: 'seven_day', percentUsed: 18, resetsAt: new Date(now + 99 * HOUR).toISOString() },

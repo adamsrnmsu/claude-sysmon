@@ -33,7 +33,7 @@ export type Samples = {
   memUsedGb: number
   memTotalGb: number
   tokens: number[]
-  window: number
+  window: number // tokens at which Claude Code compacts; the model's window with auto-compact off
   tps: number[]
   limits: Limit[]
   costUsd: number

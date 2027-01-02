@@ -9,7 +9,7 @@ This version needs Claude Code 2.1.333 or later.
 
 ### Added
 
-- A CPU row: the busy share of all cores over the last second, and the load averages.
+- A CPU row: the busy share of all cores, every second, and the load averages.
 - A dark background unless the theme is a dark one, so the neon stays readable.
 - `/sysmon` works while Claude is busy.
 - A documentation page with screenshots.
@@ -22,6 +22,8 @@ This version needs Claude Code 2.1.333 or later.
 - In a short pane, Clawd leaves before the graphs do.
 - Graphs keep 10 minutes of readings, enough to fill a pane 300 columns wide.
 - Costs start with `~`, because they are estimates.
+- TOK measures the context against the point where Claude Code compacts it. Against the whole window, its alarm
+  usually came too late to go off.
 
 ### Fixed
 

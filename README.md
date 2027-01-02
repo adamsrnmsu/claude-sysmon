@@ -55,7 +55,8 @@ Each graph's label sits under it as a caption, and the newest sample is at the r
 
 - **RX / TX**: network download and upload, scaled to the peak in view.
 - **TPS**: streamed model output, estimated at 4 characters a token.
-- **TOK**: context tokens after each turn, against the context window. A red `▼` marks a
+- **TOK**: context tokens after each turn, against the point where Claude Code compacts the
+  conversation. With auto-compact off, that is the whole context window. A red `▼` marks a
   turn where the context fell by 30% or more, such as a compaction. `/clear` starts the
   graph over.
 - **HIT**: the share of each main request's prompt that the cache served.
@@ -82,7 +83,7 @@ Each graph's label sits under it as a caption, and the newest sample is at the r
 ![The pane with memory, a rate limit and the bill in red, and the cache gone cold in blue](docs/img/alarm.svg)
 
 A reading past its red line turns red and raises one notification as it crosses: memory
-90%, context 85%, a rate limit 90%, battery 15% while discharging, or throttling below a
+90%, context 85% of the way to a compaction, a rate limit 90%, battery 15% while discharging, or throttling below a
 full charge. A busy CPU raises none. The next notification comes only after the reading
 recovers and crosses again.
 
@@ -116,7 +117,7 @@ background, so the neon stays readable.
 | What | How | How often |
 | :- | :- | :- |
 | Memory, network | `vm_stat`, `netstat` | every second |
-| CPU | `iostat`, which watches for a second | about every 2 seconds |
+| CPU | one `iostat` that runs as long as the session | every second |
 | Battery | `pmset` | every 5 seconds |
 | Agents, jobs, other sessions | Claude Code, and `kill -0` to see which sessions still run | every 5 seconds |
 | Context tokens | Claude Code | after each turn |
